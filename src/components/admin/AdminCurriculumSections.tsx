@@ -13,6 +13,10 @@ import {
 } from 'lucide-react';
 import { getQuestionTypeLabel } from '../../data/questionBank';
 import {
+  tryUploadToCloudStorage,
+  upsertMediaAssetDoc,
+} from '../../firebase/sharedDbService';
+import {
   LessonMeta,
   Question,
   SubjectId,
@@ -1047,30 +1051,48 @@ export const AdminMediaSection: React.FC<AdminSectionCommonProps> = ({
   const [captionDraft, setCaptionDraft] = useState('');
   const [mediaNotice, setMediaNotice] = useState<string | null>(null);
 
+  const [isUploadingMedia, setIsUploadingMedia] = useState(false);
+
   const questionsWithMedia = useMemo(
     () => data.questions.filter((q) => Boolean(q.imageUrl || q.angleDiagram)),
     [data.questions],
   );
 
-  const handleUploadLocalImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUploadLocalImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 1_500_000) {
-      setMediaNotice('Vui lòng chọn ảnh dung lượng dưới 1,5 MB để đảm bảo tốc độ tải.');
+    if (file.size > 4_000_000) {
+      setMediaNotice('Vui lòng chọn ảnh dung lượng dưới 4 MB để đảm bảo tốc độ tải.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImgUrlDraft(reader.result);
-        setMediaNotice('Đã tải ảnh lên vùng xem trước. Chọn câu hỏi và nhấn "Gắn hình ảnh" để lưu.');
-      }
-    };
-    reader.readAsDataURL(file);
+    setIsUploadingMedia(true);
+    setMediaNotice('Đang tải hình ảnh lên Cloud Storage...');
+    const cloudUpload = await tryUploadToCloudStorage(file, 'media_assets');
+    if (cloudUpload) {
+      setImgUrlDraft(cloudUpload.downloadUrl);
+      setMediaNotice('Đã tải ảnh lên Cloud Storage. Chọn câu hỏi và nhấn "Gắn hình ảnh" để xuất bản.');
+    } else {
+      setMediaNotice(
+        'Cloud Storage chưa bật CORS hoặc quyền ghi — vui lòng dán đường dẫn URL hình ảnh trực tiếp (ví dụ /assets/... hoặc https://...).',
+      );
+    }
+    setIsUploadingMedia(false);
   };
 
-  const handleAttach = () => {
+  const handleAttach = async () => {
     if (!selectedQId || !imgUrlDraft.trim()) return;
+    const targetQ = data.questions.find((q) => q.id === selectedQId);
+    if (targetQ) {
+      await upsertMediaAssetDoc({
+        id: `media_${selectedQId}`,
+        subjectId: targetQ.subjectId,
+        questionId: selectedQId,
+        title: captionDraft.trim() || `Hình minh họa câu ${selectedQId}`,
+        altText: captionDraft.trim() || targetQ.prompt.slice(0, 120),
+        url: imgUrlDraft.trim(),
+        status: 'published',
+      });
+    }
     onUpdateCms(
       (prev) => ({
         ...prev,
@@ -1087,7 +1109,7 @@ export const AdminMediaSection: React.FC<AdminSectionCommonProps> = ({
       'Gắn hình minh họa câu hỏi',
       `${selectedQId}`,
     );
-    setMediaNotice(`Đã gắn hình ảnh thành công cho câu hỏi ${selectedQId}.`);
+    setMediaNotice(`Đã lưu vào bộ sưu tập mediaAssets và gắn hình ảnh cho câu hỏi ${selectedQId}.`);
   };
 
   return (
@@ -1137,19 +1159,19 @@ export const AdminMediaSection: React.FC<AdminSectionCommonProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer">
             <Upload className="w-4 h-4" />
-            <span>Chọn tệp ảnh từ máy tính</span>
+            <span>{isUploadingMedia ? 'Đang tải ảnh...' : 'Tải ảnh lên Cloud Storage'}</span>
             <input
               type="file"
               accept="image/*"
-              onChange={handleUploadLocalImage}
+              onChange={(e) => void handleUploadLocalImage(e)}
               className="hidden"
             />
           </label>
 
           <button
             type="button"
-            disabled={!selectedQId || !imgUrlDraft.trim()}
-            onClick={handleAttach}
+            disabled={!selectedQId || !imgUrlDraft.trim() || isUploadingMedia}
+            onClick={() => void handleAttach()}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
           >
             <ImageIcon className="w-4 h-4" />
@@ -1223,6 +1245,7 @@ export const AdminMediaSection: React.FC<AdminSectionCommonProps> = ({
 export const AdminEssayGradingSection: React.FC<AdminSectionCommonProps> = ({
   cms,
   data,
+  adminCloud,
   sessions,
   actorEmail,
   onUpdateCms,
@@ -1233,6 +1256,8 @@ export const AdminEssayGradingSection: React.FC<AdminSectionCommonProps> = ({
 
   const essaySubmissions = useMemo(() => {
     const qMap = new Map(data.questions.map((q) => [q.id, q]));
+    const attemptMap = new Map(adminCloud.studentAttempts.map((a) => [a.id, a]));
+    const seenKeys = new Set<string>();
     const list: {
       key: string;
       sessionId: string;
@@ -1242,6 +1267,30 @@ export const AdminEssayGradingSection: React.FC<AdminSectionCommonProps> = ({
       answer: UserAnswer | undefined;
     }[] = [];
 
+    // 1. Cross-device student submissions from Cloud Firestore (/studentAnswers)
+    for (const sa of adminCloud.studentAnswers) {
+      if (subjectFilter !== 'all' && sa.subjectId !== subjectFilter) continue;
+      const q = qMap.get(sa.questionId);
+      if (!q) continue;
+      if (q.type === 'essay' || q.type === 'word_problem' || q.type === 'convenient_calc') {
+        const key = `${sa.attemptId}__${q.id}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        const att = attemptMap.get(sa.attemptId);
+        list.push({
+          key,
+          sessionId: sa.attemptId,
+          sessionTitle: att
+            ? `${att.studentName ? `${att.studentName} · ` : ''}${att.targetTitle}`
+            : `Bài nộp Cloud (${sa.attemptId})`,
+          updatedAtIso: sa.updatedAtIso,
+          question: q,
+          answer: sa.answerPayload as unknown as UserAnswer,
+        });
+      }
+    }
+
+    // 2. Also include local sessions on this browser (if not already in Cloud)
     for (const sess of sessions.filter((s) => s.status === 'completed')) {
       if (subjectFilter !== 'all' && sess.subjectId !== subjectFilter) continue;
       for (const qId of sess.questionIds) {
@@ -1252,8 +1301,11 @@ export const AdminEssayGradingSection: React.FC<AdminSectionCommonProps> = ({
           q.type === 'word_problem' ||
           q.type === 'convenient_calc'
         ) {
+          const key = `${sess.sessionId}__${q.id}`;
+          if (seenKeys.has(key)) continue;
+          seenKeys.add(key);
           list.push({
-            key: `${sess.sessionId}__${q.id}`,
+            key,
             sessionId: sess.sessionId,
             sessionTitle: sess.targetTitle,
             updatedAtIso: sess.updatedAtIso,
@@ -1264,7 +1316,7 @@ export const AdminEssayGradingSection: React.FC<AdminSectionCommonProps> = ({
       }
     }
     return list;
-  }, [data.questions, sessions, subjectFilter]);
+  }, [adminCloud.studentAnswers, adminCloud.studentAttempts, data.questions, sessions, subjectFilter]);
 
   return (
     <div className="space-y-4">

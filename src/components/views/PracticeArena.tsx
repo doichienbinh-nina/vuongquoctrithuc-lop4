@@ -17,8 +17,8 @@ import {
   Sparkles,
   Trophy,
 } from 'lucide-react';
-import { QUESTION_MAP, getQuestionTypeLabel } from '../../data/questionBank';
-import { getSubjectMeta } from '../../data/subjects';
+import { getQuestionTypeLabel } from '../../data/questionBank';
+import { useSharedCurriculum } from '../../firebase/sharedCurriculumContext';
 import {
   MultipleChoiceAnswer,
   QuestionGradeResult,
@@ -84,12 +84,14 @@ export const PracticeArena: React.FC<PracticeArenaProps> = ({
     warnedCriticalRef.current = false;
   }, [session.sessionId]);
 
+  const { questionMap, getSubjectMetaById: getSubjectMeta } = useSharedCurriculum();
+  void getSubjectMeta;
   const questions = useMemo(
     () =>
       session.questionIds
-        .map((id) => QUESTION_MAP[id])
+        .map((id) => questionMap[id])
         .filter((q): q is NonNullable<typeof q> => Boolean(q)),
-    [session.questionIds],
+    [questionMap, session.questionIds],
   );
 
   const flaggedSet = useMemo(

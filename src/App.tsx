@@ -13,7 +13,14 @@ import {
   syncMasteryToCloud,
   syncSessionToCloud,
 } from './firebase/progressService';
-import { QUESTION_MAP } from './data/questionBank';
+import {
+  SharedCurriculumProvider,
+  useSharedCurriculum,
+} from './firebase/sharedCurriculumContext';
+import {
+  saveAppSettingsToCloud,
+  syncStudentAttemptAndAnswersToCloud,
+} from './firebase/sharedDbService';
 import {
   PracticeMode,
   QuestionGradeResult,
@@ -54,23 +61,33 @@ const AppShell: React.FC = () => {
     clearAuthError,
     signInWithGoogleRedirect,
   } = useAuth();
+  const {
+    questionMap,
+    appSettings,
+    cloudMockTimerConfig,
+  } = useSharedCurriculum();
   const [route, setRoute] = useState<AppRoute>(() =>
     isAdminUrlLocation() ? 'admin' : 'map',
   );
   const [selectedSubjectId, setSelectedSubjectId] = useState<SubjectId>('toan');
   const [studyMode, setStudyMode] = useState<StudyMode>('practice');
-  const [mockTimerConfig, setMockTimerConfig] = useState<MockExamTimerConfig>(() =>
+  const [localTimerFallback, setLocalTimerFallback] = useState<MockExamTimerConfig>(() =>
     loadMockExamTimerConfig(),
   );
-  const [sessions, setSessions] = useState<SavedSession[]>(() =>
-    loadLocalSessions().filter((s) =>
-      s.questionIds.some((qId) => Boolean(QUESTION_MAP[qId])),
-    ),
-  );
+  const mockTimerConfig: MockExamTimerConfig =
+    Object.keys(cloudMockTimerConfig).length > 0 ? cloudMockTimerConfig : localTimerFallback;
+
+  const [sessions, setSessions] = useState<SavedSession[]>(() => loadLocalSessions());
   const [activeSession, setActiveSession] = useState<SavedSession | null>(null);
   const [syncedSessionIds, setSyncedSessionIds] = useState<Record<string, boolean>>({});
   const [shuffleOptions, setShuffleOptions] = useState<boolean>(true);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => getSoundPreference());
+
+  useEffect(() => {
+    if (appSettings) {
+      setShuffleOptions(appSettings.defaultShuffleOptions);
+    }
+  }, [appSettings]);
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -108,16 +125,30 @@ const AppShell: React.FC = () => {
     });
   }, []);
 
-  const handleUpdateMockTimerConfig = useCallback((nextConfig: MockExamTimerConfig) => {
-    setMockTimerConfig(nextConfig);
-    saveMockExamTimerConfig(nextConfig);
-  }, []);
+  const handleUpdateMockTimerConfig = useCallback(
+    (nextConfig: MockExamTimerConfig) => {
+      setLocalTimerFallback(nextConfig);
+      saveMockExamTimerConfig(nextConfig);
+      if (user && user.emailVerified && isOwner) {
+        void saveAppSettingsToCloud({
+          appDisplayName: appSettings?.appDisplayName ?? 'Vương Quốc Tri Thức',
+          defaultShuffleOptions: appSettings?.defaultShuffleOptions ?? true,
+          defaultSoundEnabled: appSettings?.defaultSoundEnabled ?? true,
+          allowGuestPractice: appSettings?.allowGuestPractice ?? true,
+          mockExamLowTimePercent: appSettings?.mockExamLowTimePercent ?? 20,
+          mockExamTimers: nextConfig,
+          announcementBanner: appSettings?.announcementBanner ?? '',
+        });
+      }
+    },
+    [appSettings, isOwner, user],
+  );
 
   const buildOptionOrderMap = useCallback(
     (questionIds: string[], shouldShuffle: boolean): Record<string, string[]> => {
       const map: Record<string, string[]> = {};
       for (const qId of questionIds) {
-        const q = QUESTION_MAP[qId];
+        const q = questionMap[qId];
         if (q && q.type === 'multiple_choice') {
           const ids = q.options.map((o) => o.id);
           map[qId] = shouldShuffle ? shuffleIds(ids) : ids;
@@ -125,7 +156,7 @@ const AppShell: React.FC = () => {
       }
       return map;
     },
-    [],
+    [questionMap],
   );
 
   const handleStartPractice = useCallback(
@@ -140,7 +171,7 @@ const AppShell: React.FC = () => {
     }) => {
       const resolvedStudyMode: StudyMode = params.studyMode ?? studyMode;
       const maxScore = params.questionIds.reduce(
-        (sum, id) => sum + (QUESTION_MAP[id]?.points ?? 0),
+        (sum, id) => sum + (questionMap[id]?.points ?? 0),
         0,
       );
 
@@ -191,7 +222,7 @@ const AppShell: React.FC = () => {
       setSessions(updatedList);
       setRoute('practice');
     },
-    [buildOptionOrderMap, mockTimerConfig, shuffleOptions, studyMode],
+    [buildOptionOrderMap, mockTimerConfig, questionMap, shuffleOptions, studyMode],
   );
 
   const handleResumeSession = useCallback((session: SavedSession) => {
@@ -232,7 +263,7 @@ const AppShell: React.FC = () => {
   const handleFinishSession = useCallback(
     async (
       completedSession: SavedSession,
-      _grades: Record<string, QuestionGradeResult>,
+      grades: Record<string, QuestionGradeResult>,
     ) => {
       const updatedList = saveLocalSession(completedSession);
       setSessions(updatedList);
@@ -264,6 +295,13 @@ const AppShell: React.FC = () => {
             completedIds,
             bestPercent,
             subjDone.length,
+          );
+
+          // Sync to top-level shared collections (studentAttempts, studentAnswers, studentProgress, achievements)
+          await syncStudentAttemptAndAnswersToCloud(
+            completedSession,
+            grades,
+            subjDone,
           );
 
           const earnedXp = Math.round(completedSession.score * 20);
@@ -463,7 +501,9 @@ export default function App() {
   return (
     <ErrorBoundary>
       <AuthProvider>
-        <AppShell />
+        <SharedCurriculumProvider>
+          <AppShell />
+        </SharedCurriculumProvider>
       </AuthProvider>
     </ErrorBoundary>
   );

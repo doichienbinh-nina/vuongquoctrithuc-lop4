@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   LayoutDashboard,
   BookOpen,
@@ -22,16 +22,27 @@ import {
   X,
   ArrowLeft,
   LogOut,
+  Cloud,
+  AlertCircle,
 } from 'lucide-react';
 import { useAuth } from '../../firebase/authContext';
+import { useSharedCurriculum } from '../../firebase/sharedCurriculumContext';
 import { MockExamTimerConfig } from '../../firebase/progressService';
-import { SavedSession } from '../../types/curriculum';
 import {
-  appendActivityLog,
-  buildEffectiveAdminData,
-  loadAdminCmsState,
-  saveAdminCmsState,
-} from '../../admin/adminStore';
+  AdminCloudCollections,
+  gradeStudentEssayAnswerInCloud,
+  saveAppSettingsToCloud,
+  subscribeAdminCollections,
+  upsertExamSetDoc,
+  upsertLessonDoc,
+  upsertQuestionDoc,
+  upsertReviewQueueDoc,
+  upsertSubjectDoc,
+  upsertTopicDoc,
+  writeAdminLogDoc,
+} from '../../firebase/sharedDbService';
+import { Question, SavedSession, SubjectId } from '../../types/curriculum';
+import { buildEffectiveAdminDataFromCloud } from '../../admin/adminStore';
 import { AdminCmsState, AdminSectionId } from '../../admin/adminTypes';
 import {
   AdminExamsSection,
@@ -115,38 +126,311 @@ const ADMIN_NAV_GROUPS: NavGroup[] = [
 
 const ALL_NAV_ITEMS = ADMIN_NAV_GROUPS.flatMap((g) => g.items);
 
+const EMPTY_ADMIN_CLOUD: AdminCloudCollections = {
+  allExamSets: [],
+  allQuestions: [],
+  allTopics: [],
+  allLessons: [],
+  allSubjects: [],
+  allChapters: [],
+  allKnowledgeUnits: [],
+  allMediaAssets: [],
+  reviewQueue: [],
+  importJobs: [],
+  sourceDocuments: [],
+  adminLogs: [],
+  backups: [],
+  studentAttempts: [],
+  studentAnswers: [],
+};
+
 export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({
   sessions,
   mockTimerConfig,
   onUpdateMockTimerConfig,
   onExitToStudentApp,
 }) => {
-  const { user, signOut } = useAuth();
+  const { user, isOwner, signOut } = useAuth();
+  const { appSettings } = useSharedCurriculum();
   const [activeSection, setActiveSection] = useState<AdminSectionId>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
   const [focusedQuestionId, setFocusedQuestionId] = useState<string | null>(null);
-  const [cms, setCms] = useState<AdminCmsState>(() => loadAdminCmsState());
+  const [adminCloud, setAdminCloud] = useState<AdminCloudCollections>(EMPTY_ADMIN_CLOUD);
+  const [cloudWriteState, setCloudWriteState] = useState<'idle' | 'saving' | 'error'>('idle');
+  const [cloudWriteMessage, setCloudWriteMessage] = useState<string | null>(null);
 
   const actorEmail = user?.email ?? 'suongdinh1502@gmail.com';
 
-  const effectiveData = useMemo(() => buildEffectiveAdminData(cms), [cms]);
+  // Live subscribe to ALL shared Cloud Firestore admin collections (no LocalStorage primary DB)
+  useEffect(() => {
+    if (!user || !user.emailVerified || !isOwner) return;
+    const unsub = subscribeAdminCollections((partial) => {
+      setAdminCloud((prev) => ({ ...prev, ...partial }));
+    });
+    return unsub;
+  }, [isOwner, user]);
 
+  const { cms, data: effectiveData } = useMemo(
+    () => buildEffectiveAdminDataFromCloud(adminCloud, appSettings),
+    [adminCloud, appSettings],
+  );
+
+  /**
+   * Persists every CMS edit directly to Cloud Firestore across the 22 shared collections
+   * and writes an audit entry to /adminLogs.
+   */
   const handleUpdateCms = (
     updater: (prev: AdminCmsState) => AdminCmsState,
     logSection: string,
     logAction: string,
     logDetail: string,
   ) => {
-    setCms((prev) => {
-      const updated = updater(prev);
-      const withLog: AdminCmsState = {
-        ...updated,
-        activityLogs: appendActivityLog(updated, actorEmail, logSection, logAction, logDetail),
-      };
-      saveAdminCmsState(withLog);
-      return withLog;
-    });
+    const nextCms = updater(cms);
+
+    void (async () => {
+      setCloudWriteState('saving');
+      setCloudWriteMessage(null);
+      try {
+        const tasks: Promise<unknown>[] = [];
+
+        // 1. Subject edits -> /subjects/{id}
+        for (const [sId, ov] of Object.entries(nextCms.subjectOverrides)) {
+          if (!ov) continue;
+          const base = effectiveData.subjects.find((s) => s.id === sId);
+          if (base) {
+            tasks.push(
+              upsertSubjectDoc(
+                {
+                  ...base,
+                  name: ov.name ?? base.name,
+                  islandName: ov.islandName ?? base.islandName,
+                  tagline: ov.tagline ?? base.tagline,
+                  description: ov.description ?? base.description,
+                },
+                ov.enabled === false ? 'draft' : 'published',
+              ),
+            );
+          }
+        }
+
+        // 2. New custom exams -> /examSets/{id} (published immediately across devices!)
+        const prevExamIds = new Set(cms.customExams.map((e) => e.id));
+        for (const ex of nextCms.customExams) {
+          if (!prevExamIds.has(ex.id)) {
+            tasks.push(upsertExamSetDoc(ex, 'published'));
+          }
+        }
+
+        // 3. Exam edits / publish toggle -> /examSets/{id}
+        for (const [exId, ov] of Object.entries(nextCms.examOverrides)) {
+          const base = effectiveData.exams.find((e) => e.id === exId);
+          if (base) {
+            const qIds = effectiveData.questions
+              .filter((q) => q.examIds.includes(exId))
+              .map((q) => q.id);
+            tasks.push(
+              upsertExamSetDoc(
+                {
+                  ...base,
+                  title: ov.title ?? base.title,
+                  durationMinutes: ov.durationMinutes ?? base.durationMinutes,
+                },
+                (ov.published ?? base.published) ? 'published' : 'draft',
+                qIds,
+              ),
+            );
+          }
+        }
+
+        // 4. New or edited topics -> /topics/{id}
+        const prevTopicIds = new Set(cms.customTopics.map((t) => t.id));
+        for (const t of nextCms.customTopics) {
+          if (!prevTopicIds.has(t.id)) {
+            tasks.push(upsertTopicDoc(t, 'published'));
+          }
+        }
+        for (const [tId, ov] of Object.entries(nextCms.topicOverrides)) {
+          const base = effectiveData.topics.find((t) => t.id === tId);
+          if (base) {
+            tasks.push(
+              upsertTopicDoc(
+                {
+                  ...base,
+                  title: ov.title ?? base.title,
+                  description: ov.description ?? base.description,
+                  order: ov.order ?? base.order,
+                },
+                'published',
+              ),
+            );
+          }
+        }
+
+        // 5. New or edited lessons -> /lessons/{id}
+        const prevLessonIds = new Set(cms.customLessons.map((l) => l.id));
+        for (const l of nextCms.customLessons) {
+          if (!prevLessonIds.has(l.id)) {
+            tasks.push(upsertLessonDoc(l, 'published'));
+          }
+        }
+        for (const [lId, ov] of Object.entries(nextCms.lessonOverrides)) {
+          const base = effectiveData.lessons.find((l) => l.id === lId);
+          if (base) {
+            tasks.push(
+              upsertLessonDoc(
+                {
+                  ...base,
+                  title: ov.title ?? base.title,
+                  summary: ov.summary ?? base.summary,
+                  order: ov.order ?? base.order,
+                },
+                'published',
+              ),
+            );
+          }
+        }
+
+        // 6. New custom questions -> /questions/{id} + /questionVersions + /answerKeys + /scoringRubrics
+        const prevQIds = new Set(cms.customQuestions.map((q) => q.id));
+        for (const q of nextCms.customQuestions) {
+          if (!prevQIds.has(q.id)) {
+            tasks.push(
+              upsertQuestionDoc(q, {
+                status: 'published',
+                recordVersion: true,
+                changeNote: logDetail,
+              }),
+            );
+          }
+        }
+
+        // 7. Edited questions -> /questions/{id} + /questionVersions + /answerKeys + /scoringRubrics
+        for (const [qId, ov] of Object.entries(nextCms.questionOverrides)) {
+          const base = effectiveData.questions.find((q) => q.id === qId);
+          if (base) {
+            const merged = {
+              ...base,
+              ...ov,
+              hints: {
+                ...base.hints,
+                ...(ov.hints ?? {}),
+              },
+            } as Question;
+            tasks.push(
+              upsertQuestionDoc(merged, {
+                status: 'published',
+                recordVersion: true,
+                changeNote: `${logAction}: ${logDetail}`,
+              }),
+            );
+          }
+        }
+
+        // 8. Soft-deleted questions -> /questions/{id} with status='archived'
+        const prevDeleted = new Set(cms.deletedQuestionIds);
+        for (const delId of nextCms.deletedQuestionIds) {
+          if (!prevDeleted.has(delId)) {
+            const base = effectiveData.questions.find((q) => q.id === delId);
+            if (base) {
+              tasks.push(
+                upsertQuestionDoc(base, {
+                  status: 'archived',
+                  recordVersion: false,
+                }),
+              );
+            }
+          }
+        }
+
+        // 9. Moderation queue updates -> /reviewQueue/{questionId}
+        for (const [qId, rec] of Object.entries(nextCms.moderationMap)) {
+          const prevRec = cms.moderationMap[qId];
+          if (
+            !prevRec ||
+            prevRec.status !== rec.status ||
+            prevRec.note !== rec.note
+          ) {
+            const q =
+              effectiveData.questions.find((item) => item.id === qId) ??
+              nextCms.customQuestions.find((item) => item.id === qId);
+            tasks.push(
+              upsertReviewQueueDoc({
+                questionId: qId,
+                subjectId: (q?.subjectId ?? 'toan') as SubjectId,
+                status: rec.status,
+                note: rec.note,
+                reviewerEmail: rec.reviewerEmail ?? actorEmail,
+              }),
+            );
+          }
+        }
+
+        // 10. Manual essay grading -> /studentAnswers/{id}
+        for (const [key, grade] of Object.entries(nextCms.essayGrades)) {
+          const prevGrade = cms.essayGrades[key];
+          if (
+            !prevGrade ||
+            prevGrade.earnedPoints !== grade.earnedPoints ||
+            prevGrade.teacherFeedback !== grade.teacherFeedback
+          ) {
+            const q = effectiveData.questions.find((item) => item.id === grade.questionId);
+            const cloudAns = adminCloud.studentAnswers.find(
+              (a) => a.attemptId === grade.sessionId && a.questionId === grade.questionId,
+            );
+            const localSess = sessions.find((s) => s.sessionId === grade.sessionId);
+            const localAns = localSess?.answers[grade.questionId];
+            const ansText =
+              (typeof cloudAns?.answerPayload?.text === 'string' && cloudAns.answerPayload.text) ||
+              (localAns && 'text' in localAns ? String(localAns.text) : '') ||
+              'Bài làm tự luận';
+            tasks.push(
+              gradeStudentEssayAnswerInCloud({
+                answerId: cloudAns?.id ?? `${grade.sessionId}_${grade.questionId}`,
+                attemptId: grade.sessionId,
+                userId: cloudAns?.userId ?? user?.uid ?? 'student_local',
+                questionId: grade.questionId,
+                subjectId: (q?.subjectId ?? cloudAns?.subjectId ?? 'toan') as SubjectId,
+                answerText: ansText,
+                earnedPoints: grade.earnedPoints,
+                maxPoints: grade.maxPoints,
+                teacherFeedback: grade.teacherFeedback,
+              }),
+            );
+          }
+        }
+
+        // 11. System settings -> /appSettings/global
+        if (
+          JSON.stringify(nextCms.systemSettings) !== JSON.stringify(cms.systemSettings)
+        ) {
+          tasks.push(
+            saveAppSettingsToCloud({
+              ...nextCms.systemSettings,
+              mockExamTimers: mockTimerConfig,
+            }),
+          );
+        }
+
+        // 12. Always append audit record to /adminLogs
+        tasks.push(
+          writeAdminLogDoc({
+            section: logSection,
+            action: logAction,
+            detail: logDetail,
+          }),
+        );
+
+        await Promise.all(tasks);
+        setCloudWriteState('idle');
+      } catch (err) {
+        console.error('Cloud Firestore admin write failed:', err);
+        setCloudWriteState('error');
+        setCloudWriteMessage(
+          'Không thể lưu thay đổi lên Cloud Firestore. Vui lòng kiểm tra kết nối và quyền tài khoản Chủ sở hữu.',
+        );
+      }
+    })();
   };
 
   const handleSelectSection = (section: AdminSectionId, questionId?: string) => {
@@ -163,6 +447,7 @@ export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({
   const commonProps = {
     cms,
     data: effectiveData,
+    adminCloud,
     sessions,
     mockTimerConfig,
     globalSearch,
@@ -182,7 +467,9 @@ export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({
           <p className="font-display text-base font-bold text-white truncate">
             Quản trị Nội dung
           </p>
-          <p className="text-[11px] text-slate-400 truncate">Vương Quốc Tri Thức</p>
+          <p className="text-[11px] text-slate-400 truncate">
+            Cloud Firestore · Vương Quốc Tri Thức
+          </p>
         </div>
         <button
           type="button"
@@ -308,6 +595,13 @@ export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
+            {cloudWriteState === 'saving' && (
+              <span className="hidden md:inline-flex items-center gap-1.5 text-xs font-semibold text-sky-700">
+                <Cloud className="w-4 h-4 animate-pulse" />
+                <span>Đang lưu Cloud Firestore...</span>
+              </span>
+            )}
+
             {/* Global Quick Search */}
             <div className="relative hidden sm:block w-56 md:w-72">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -338,7 +632,29 @@ export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({
         </header>
 
         {/* Active Section Viewport */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1400px] w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1400px] w-full mx-auto space-y-4">
+          {cloudWriteState === 'error' && cloudWriteMessage && (
+            <div
+              role="alert"
+              className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-900 flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span className="font-semibold">{cloudWriteMessage}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCloudWriteState('idle');
+                  setCloudWriteMessage(null);
+                }}
+                className="text-xs font-semibold text-rose-700 hover:underline cursor-pointer shrink-0"
+              >
+                Đóng
+              </button>
+            </div>
+          )}
+
           {activeSection === 'overview' && <AdminOverviewSection {...commonProps} />}
           {activeSection === 'subjects' && <AdminSubjectsSection {...commonProps} />}
           {activeSection === 'exams' && <AdminExamsSection {...commonProps} />}

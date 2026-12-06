@@ -18,7 +18,14 @@ import {
   MockExamTimerConfig,
   publishBankMetaToCloud,
 } from '../../firebase/progressService';
+import {
+  createCloudBackupRecord,
+  seedBaselineCurriculumToCloud,
+  writeAdminLogDoc,
+} from '../../firebase/sharedDbService';
+import { SHARED_COLLECTIONS } from '../../firebase/sharedDbTypes';
 import { useAuth } from '../../firebase/authContext';
+import { useSharedCurriculum } from '../../firebase/sharedCurriculumContext';
 import { SubjectId } from '../../types/curriculum';
 import {
   createDefaultAdminCmsState,
@@ -170,16 +177,19 @@ export const AdminQualityAuditSection: React.FC<AdminSectionCommonProps> = ({
 export const AdminBackupRestoreSection: React.FC<AdminSectionCommonProps> = ({
   cms,
   data,
+  adminCloud,
   mockTimerConfig,
   onUpdateCms,
   onUpdateMockTimerConfig,
 }) => {
   const { isOwner } = useAuth();
+  const { cloudCounts, isFullCloudBankSeeded } = useSharedCurriculum();
   const [notice, setNotice] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [seedProgress, setSeedProgress] = useState<{ pct: number; label: string } | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
 
-  const handleDownloadBackup = () => {
+  const handleDownloadBackup = async () => {
     const payload = {
       exportedAtIso: new Date().toISOString(),
       app: 'Vương Quốc Tri Thức',
@@ -201,13 +211,20 @@ export const AdminBackupRestoreSection: React.FC<AdminSectionCommonProps> = ({
     a.click();
     URL.revokeObjectURL(url);
 
-    onUpdateCms(
-      (prev) => prev,
-      'Sao lưu và khôi phục',
-      'Xuất tệp sao lưu JSON',
-      `Xuất thành công (${data.questions.length} câu hỏi)`,
-    );
-    setNotice('Đã tải xuống tệp sao lưu JSON về máy tính.');
+    await createCloudBackupRecord({
+      label: `Bản sao lưu ngày ${new Date().toLocaleDateString('vi-VN')}`,
+      totalQuestions: data.questions.length,
+      totalExamSets: data.exams.length,
+      totalTopics: data.topics.length,
+      totalLessons: data.lessons.length,
+    });
+    await writeAdminLogDoc({
+      section: 'Sao lưu và khôi phục',
+      action: 'Xuất bản sao lưu JSON & lưu hồ sơ Cloud',
+      targetCollection: 'backups',
+      detail: `Xuất thành công (${data.questions.length} câu hỏi, ${data.exams.length} bộ đề)`,
+    });
+    setNotice('Đã tải xuống tệp sao lưu JSON và ghi nhận bản sao lưu lên Cloud Firestore.');
   };
 
   const handleRestoreFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -230,13 +247,13 @@ export const AdminBackupRestoreSection: React.FC<AdminSectionCommonProps> = ({
             ...parsed.cms,
           }),
           'Sao lưu và khôi phục',
-          'Khôi phục từ bản sao lưu',
+          'Khôi phục bản sao lưu lên Cloud Firestore',
           file.name,
         );
         if (parsed.mockTimerConfig) {
           onUpdateMockTimerConfig(parsed.mockTimerConfig);
         }
-        setNotice(`Đã khôi phục thành công dữ liệu từ tệp "${file.name}".`);
+        setNotice(`Đã khôi phục và đồng bộ dữ liệu từ "${file.name}" lên Cloud Firestore.`);
       } catch {
         setNotice('Không thể đọc tệp sao lưu. Vui lòng chọn tệp .json hợp lệ.');
       }
@@ -244,11 +261,16 @@ export const AdminBackupRestoreSection: React.FC<AdminSectionCommonProps> = ({
     reader.readAsText(file, 'utf-8');
   };
 
-  const handleSyncFirestore = async () => {
+  const handleSyncFullBankToCloud = async () => {
     if (!isOwner) return;
     setIsSyncing(true);
     setNotice(null);
+    setSeedProgress({ pct: 5, label: 'Đang chuẩn bị dữ liệu 22 collection dùng chung...' });
     try {
+      const { totalWritten } = await seedBaselineCurriculumToCloud((pct, label) => {
+        setSeedProgress({ pct, label });
+      });
+
       for (const subj of data.subjects) {
         const count = data.questions.filter((q) => q.subjectId === subj.id).length;
         await publishBankMetaToCloud(
@@ -258,19 +280,55 @@ export const AdminBackupRestoreSection: React.FC<AdminSectionCommonProps> = ({
           count,
         );
       }
-      onUpdateCms(
-        (prev) => prev,
-        'Sao lưu và khôi phục',
-        'Đồng bộ danh mục Firestore',
-        `Đã đồng bộ ${data.subjects.length} môn học lên đám mây`,
+
+      await createCloudBackupRecord({
+        label: `Đồng bộ toàn bộ ngân hàng gốc (${totalWritten} bản ghi)`,
+        totalQuestions: data.questions.length,
+        totalExamSets: data.exams.length,
+        totalTopics: data.topics.length,
+        totalLessons: data.lessons.length,
+      });
+
+      await writeAdminLogDoc({
+        section: 'Sao lưu và khôi phục',
+        action: 'Đồng bộ toàn bộ ngân hàng lên Cloud Firestore',
+        targetCollection: 'questions',
+        detail: `Đã ghi ${totalWritten} bản ghi dùng chung lên Cloud Firestore`,
+      });
+
+      setNotice(
+        `Đã đồng bộ thành công toàn bộ ${totalWritten} bản ghi (5 môn, 17 chuyên đề, 51 bài học, 51 bộ đề, 537 câu hỏi) lên Cloud Firestore!`,
       );
-      setNotice('Đã đồng bộ danh mục ngân hàng câu hỏi lên Firestore thành công.');
-    } catch {
-      setNotice('Không thể đồng bộ lên Firestore. Vui lòng kiểm tra kết nối mạng và phiên đăng nhập Chủ sở hữu.');
+    } catch (err) {
+      console.error('Seed cloud bank failed:', err);
+      setNotice(
+        'Không thể đồng bộ lên Cloud Firestore. Vui lòng kiểm tra kết nối mạng và phiên đăng nhập Chủ sở hữu.',
+      );
     } finally {
       setIsSyncing(false);
+      setSeedProgress(null);
     }
   };
+
+  const collectionStats = [
+    { name: SHARED_COLLECTIONS.subjects, count: adminCloud.allSubjects.length },
+    { name: SHARED_COLLECTIONS.chapters, count: adminCloud.allChapters.length },
+    { name: SHARED_COLLECTIONS.topics, count: adminCloud.allTopics.length },
+    { name: SHARED_COLLECTIONS.lessons, count: adminCloud.allLessons.length },
+    { name: SHARED_COLLECTIONS.knowledgeUnits, count: adminCloud.allKnowledgeUnits.length },
+    { name: SHARED_COLLECTIONS.examSets, count: adminCloud.allExamSets.length },
+    { name: SHARED_COLLECTIONS.questions, count: adminCloud.allQuestions.length },
+    { name: SHARED_COLLECTIONS.answerKeys, count: cloudCounts.answerKeys },
+    { name: SHARED_COLLECTIONS.scoringRubrics, count: cloudCounts.scoringRubrics },
+    { name: SHARED_COLLECTIONS.mediaAssets, count: adminCloud.allMediaAssets.length },
+    { name: SHARED_COLLECTIONS.sourceDocuments, count: adminCloud.sourceDocuments.length },
+    { name: SHARED_COLLECTIONS.importJobs, count: adminCloud.importJobs.length },
+    { name: SHARED_COLLECTIONS.reviewQueue, count: adminCloud.reviewQueue.length },
+    { name: SHARED_COLLECTIONS.studentAttempts, count: adminCloud.studentAttempts.length },
+    { name: SHARED_COLLECTIONS.studentAnswers, count: adminCloud.studentAnswers.length },
+    { name: SHARED_COLLECTIONS.adminLogs, count: adminCloud.adminLogs.length },
+    { name: SHARED_COLLECTIONS.backups, count: adminCloud.backups.length },
+  ];
 
   return (
     <div className="space-y-6">
@@ -281,19 +339,91 @@ export const AdminBackupRestoreSection: React.FC<AdminSectionCommonProps> = ({
         </div>
       )}
 
+      {/* Live Shared Cloud Firestore Architecture Overview */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base font-bold text-slate-900">
+              Cơ sở dữ liệu dùng chung Cloud Firestore (22 nhóm dữ liệu)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Không sử dụng LocalStorage làm kho câu hỏi chính. Mọi bộ đề và câu hỏi xuất bản đều đồng bộ trực tiếp tới học sinh trên mọi thiết bị.
+            </p>
+          </div>
+          <span
+            className={`text-xs font-semibold ${
+              isFullCloudBankSeeded ? 'text-emerald-700' : 'text-sky-700'
+            }`}
+          >
+            {isFullCloudBankSeeded
+              ? 'Toàn bộ ngân hàng đã đồng bộ trên Cloud Firestore'
+              : `Đang có ${adminCloud.allExamSets.length} bộ đề & ${adminCloud.allQuestions.length} câu hỏi trên Cloud`}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2.5">
+          {collectionStats.map((c) => (
+            <div
+              key={c.name}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 flex items-center justify-between gap-2"
+            >
+              <span className="font-mono text-[11px] text-slate-700 truncate">{c.name}</span>
+              <span className="font-mono text-xs font-bold text-slate-950 tabular-nums shrink-0">
+                {c.count}
+              </span>
+            </div>
+          ))}
+        </div>
+
+        {seedProgress && (
+          <div className="space-y-1.5 pt-2">
+            <div className="flex items-center justify-between text-xs font-semibold text-sky-800">
+              <span>{seedProgress.label}</span>
+              <span className="font-mono tabular-nums">{seedProgress.pct}%</span>
+            </div>
+            <div className="h-2 rounded-full bg-slate-200 overflow-hidden">
+              <div
+                className="h-full bg-sky-600 transition-all duration-200"
+                style={{ width: `${seedProgress.pct}%` }}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between gap-4">
+          <div className="space-y-1.5">
+            <h3 className="font-display text-base font-bold text-slate-900">
+              Đồng bộ toàn bộ ngân hàng lên Cloud Firestore
+            </h3>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Đẩy toàn bộ 5 môn học, 17 chuyên đề, 51 bài học, 51 bộ đề và 537 câu hỏi gốc lên Cloud Firestore theo định dạng chuẩn ID độc lập.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={isSyncing}
+            onClick={() => void handleSyncFullBankToCloud()}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
+          >
+            <UploadCloud className="w-4 h-4" />
+            <span>{isSyncing ? 'Đang đồng bộ Cloud...' : 'Đồng bộ toàn bộ lên Cloud'}</span>
+          </button>
+        </div>
+
         <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between gap-4">
           <div className="space-y-1.5">
             <h3 className="font-display text-base font-bold text-slate-900">
               Xuất bản sao lưu (.json)
             </h3>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Lưu toàn bộ câu hỏi bổ sung, chỉnh sửa lời giải, điểm chấm tự luận, cấu hình thời gian thi thử và nhật ký hoạt động về máy tính.
+              Tải bản sao lưu toàn bộ ngân hàng câu hỏi, cài đặt và điểm chấm tự luận về máy tính đồng thời ghi nhận lịch sử trên Cloud Firestore.
             </p>
           </div>
           <button
             type="button"
-            onClick={handleDownloadBackup}
+            onClick={() => void handleDownloadBackup()}
             className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold cursor-pointer"
           >
             <Download className="w-4 h-4" />
@@ -307,7 +437,7 @@ export const AdminBackupRestoreSection: React.FC<AdminSectionCommonProps> = ({
               Khôi phục từ tệp sao lưu
             </h3>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Chọn tệp sao lưu <span className="font-mono">.json</span> đã xuất trước đó để khôi phục nhanh toàn bộ cấu hình và dữ liệu quản trị.
+              Chọn tệp sao lưu <span className="font-mono">.json</span> đã xuất trước đó để khôi phục và đẩy dữ liệu lên Cloud Firestore dùng chung.
             </p>
           </div>
           <label className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-sm font-semibold cursor-pointer">
@@ -321,36 +451,46 @@ export const AdminBackupRestoreSection: React.FC<AdminSectionCommonProps> = ({
             />
           </label>
         </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between gap-4">
-          <div className="space-y-1.5">
-            <h3 className="font-display text-base font-bold text-slate-900">
-              Đồng bộ đám mây Firestore
-            </h3>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              Cập nhật siêu dữ liệu ngân hàng câu hỏi của 5 môn học lên cơ sở dữ liệu Firestore đám mây.
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={isSyncing}
-            onClick={() => void handleSyncFirestore()}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
-          >
-            <UploadCloud className="w-4 h-4" />
-            <span>{isSyncing ? 'Đang đồng bộ...' : 'Đồng bộ lên Firestore'}</span>
-          </button>
-        </div>
       </div>
 
-      {/* Reset Local Overrides Safely */}
+      {/* Cloud Backups History */}
+      {adminCloud.backups.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200">
+            <h3 className="font-display text-sm font-bold text-slate-900">
+              Lịch sử sao lưu đám mây ({adminCloud.backups.length})
+            </h3>
+          </div>
+          <div className="divide-y divide-slate-200">
+            {adminCloud.backups.slice(0, 10).map((b) => (
+              <div
+                key={b.id}
+                className="px-5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div>
+                  <span className="font-semibold text-slate-900">{b.label}</span>
+                  <span className="text-slate-400 mx-1.5">·</span>
+                  <span className="font-mono text-slate-600">
+                    {b.totalQuestions} câu · {b.totalExamSets} đề · {b.totalLessons} bài học
+                  </span>
+                </div>
+                <span className="font-mono text-slate-500 tabular-nums">
+                  {new Date(b.createdAtIso).toLocaleString('vi-VN')}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Reset Timer Config */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h3 className="font-display text-sm font-bold text-slate-900">
-            Khôi phục dữ liệu quản trị về trạng thái gốc ban đầu
+            Đặt lại cấu hình thời gian thi thử về mặc định đề nguồn
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
-            Xóa các chỉnh sửa tạm thời trên trình duyệt và giữ nguyên toàn bộ 537 câu hỏi gốc của hệ thống.
+            Giữ nguyên toàn bộ ngân hàng câu hỏi trên Cloud Firestore, chỉ đặt lại cấu hình thời gian thi thử mặc định.
           </p>
         </div>
 
@@ -359,19 +499,13 @@ export const AdminBackupRestoreSection: React.FC<AdminSectionCommonProps> = ({
             <button
               type="button"
               onClick={() => {
-                onUpdateCms(
-                  () => createDefaultAdminCmsState(),
-                  'Sao lưu và khôi phục',
-                  'Khôi phục mặc định',
-                  'Đã đặt lại toàn bộ bản chỉnh sửa quản trị về mặc định gốc',
-                );
                 onUpdateMockTimerConfig({});
                 setConfirmReset(false);
-                setNotice('Đã khôi phục dữ liệu quản trị về trạng thái mặc định ban đầu.');
+                setNotice('Đã đặt lại cấu hình thời gian Đấu trường thi thử về mặc định.');
               }}
               className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
             >
-              Xác nhận khôi phục
+              Xác nhận đặt lại
             </button>
             <button
               type="button"
@@ -388,7 +522,7 @@ export const AdminBackupRestoreSection: React.FC<AdminSectionCommonProps> = ({
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-semibold whitespace-nowrap cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span>Khôi phục mặc định</span>
+            <span>Đặt lại cấu hình giờ thi</span>
           </button>
         )}
       </div>

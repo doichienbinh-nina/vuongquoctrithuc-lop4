@@ -16,6 +16,11 @@ import {
 import { getQuestionTypeLabel } from '../../data/questionBank';
 import { MockExamTimerConfig } from '../../firebase/progressService';
 import {
+  AdminCloudCollections,
+  publishImportedExamAndQuestionsToCloud,
+  writeAdminLogDoc,
+} from '../../firebase/sharedDbService';
+import {
   ExamMeta,
   MultipleChoiceQuestion,
   Question,
@@ -33,6 +38,7 @@ import { AdminCharts } from './AdminCharts';
 export interface AdminSectionCommonProps {
   cms: AdminCmsState;
   data: AdminEffectiveData;
+  adminCloud: AdminCloudCollections;
   sessions: SavedSession[];
   mockTimerConfig: MockExamTimerConfig;
   globalSearch: string;
@@ -1312,15 +1318,21 @@ export const AdminQuestionsSection: React.FC<AdminSectionCommonProps> = ({
 };
 
 /* ============================================================================
- * 5. NHẬP TÀI LIỆU (Document Import)
+ * 5. NHẬP TÀI LIỆU & XUẤT BẢN BỘ ĐỀ LÊN CLOUD FIRESTORE (Document Import)
  * ============================================================================ */
 export const AdminImportDocsSection: React.FC<AdminSectionCommonProps> = ({
   data,
-  onUpdateCms,
+  adminCloud,
 }) => {
   const [targetSubject, setTargetSubject] = useState<SubjectId>('toan');
+  const [newExamTitle, setNewExamTitle] = useState('');
+  const [newExamDuration, setNewExamDuration] = useState('40');
+  const [publishImmediately, setPublishImmediately] = useState(true);
+  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [rawText, setRawText] = useState('');
+  const [isPublishing, setIsPublishing] = useState(false);
   const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
 
   const sampleTemplate = `Hỏi: Số liền sau của số 99 999 là số nào?
 A. 99 998
@@ -1393,156 +1405,286 @@ Giải: Theo quy ước đo thời gian, 1 thế kỉ bằng 100 năm.`;
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setUploadedFile(file);
     const reader = new FileReader();
     reader.onload = () => {
       const text = typeof reader.result === 'string' ? reader.result : '';
       setRawText(text);
       setImportNotice(null);
+      setImportError(null);
     };
     reader.readAsText(file, 'utf-8');
   };
 
-  const handleCommitImport = () => {
+  const handleCommitImport = async () => {
     if (parsedPreview.length === 0) return;
-    onUpdateCms(
-      (prev) => {
-        const nextMod = { ...prev.moderationMap };
-        for (const q of parsedPreview) {
-          nextMod[q.id] = {
-            status: 'pending',
-            note: 'Nhập từ tài liệu giáo viên',
-            updatedAtIso: new Date().toISOString(),
-          };
-        }
-        return {
-          ...prev,
-          customQuestions: [...parsedPreview, ...prev.customQuestions],
-          moderationMap: nextMod,
+    setIsPublishing(true);
+    setImportNotice(null);
+    setImportError(null);
+    try {
+      const nowStamp = Date.now();
+      let examSet: ExamMeta | undefined;
+      let questionsToSave: Question[] = parsedPreview;
+
+      if (newExamTitle.trim()) {
+        const examId = `exam_cloud_${targetSubject}_${nowStamp}`;
+        const mins = Math.max(5, Math.min(180, Number(newExamDuration) || 40));
+        examSet = {
+          id: examId,
+          subjectId: targetSubject,
+          code: `DE-${String(nowStamp).slice(-4)}`,
+          title: newExamTitle.trim(),
+          durationMinutes: mins,
+          description: '',
+          difficulty: 'co_ban',
         };
-      },
-      'Nhập tài liệu',
-      'Nhập hàng loạt câu hỏi',
-      `Đã nhập ${parsedPreview.length} câu hỏi vào môn ${targetSubject}`,
-    );
-    setImportNotice(`Đã nhập thành công ${parsedPreview.length} câu hỏi vào ngân hàng (trạng thái Chờ duyệt).`);
-    setRawText('');
+        questionsToSave = parsedPreview.map((q, idx) => ({
+          ...q,
+          id: `q_${targetSubject}_${nowStamp}_${idx + 1}`,
+          examIds: [examId],
+        }));
+      } else {
+        questionsToSave = parsedPreview.map((q, idx) => ({
+          ...q,
+          id: `q_${targetSubject}_${nowStamp}_${idx + 1}`,
+        }));
+      }
+
+      const res = await publishImportedExamAndQuestionsToCloud({
+        subjectId: targetSubject,
+        examSet,
+        questions: questionsToSave,
+        publishImmediately,
+        sourceFileName: uploadedFile?.name ?? (examSet ? `${examSet.title}.txt` : 'nhap-truc-tiep.txt'),
+        sourceFile: uploadedFile,
+      });
+
+      await writeAdminLogDoc({
+        section: 'Nhập tài liệu',
+        action: publishImmediately ? 'Nhập & xuất bản lên Cloud Firestore' : 'Nhập bản nháp lên Cloud Firestore',
+        targetCollection: examSet ? 'examSets' : 'questions',
+        targetId: res.examSetId ?? res.importJobId,
+        detail: `${examSet ? `${examSet.title} · ` : ''}${res.importedCount} câu hỏi (${targetSubject})`,
+      });
+
+      setImportNotice(
+        publishImmediately
+          ? `Đã xuất bản thành công ${res.importedCount} câu hỏi${examSet ? ` vào "${examSet.title}"` : ''} lên Cloud Firestore. Học sinh trên mọi thiết bị đã có thể thấy ngay!`
+          : `Đã lưu bản nháp ${res.importedCount} câu hỏi lên Cloud Firestore (chưa hiển thị cho học sinh cho đến khi xuất bản).`,
+      );
+      setRawText('');
+      setNewExamTitle('');
+      setUploadedFile(null);
+    } catch (err) {
+      console.error('Cloud import failed:', err);
+      setImportError(
+        'Không thể lưu bộ đề lên Cloud Firestore. Vui lòng kiểm tra kết nối mạng và phiên đăng nhập Chủ sở hữu.',
+      );
+    } finally {
+      setIsPublishing(false);
+    }
   };
 
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-      <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="font-display text-base font-bold text-slate-900">
-              Nhập câu hỏi từ tài liệu văn bản
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Đánh dấu <span className="font-mono font-bold">*</span> vào cuối phương án đúng. Hỗ trợ tải tệp <span className="font-mono">.txt</span> hoặc dán trực tiếp.
-            </p>
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+        <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-base font-bold text-slate-900">
+                Nhập tài liệu & xuất bản bộ đề dùng chung trên Cloud Firestore
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Đánh dấu <span className="font-mono font-bold">*</span> vào cuối phương án đúng. Khi xuất bản, học sinh truy cập trên mọi thiết bị sẽ nhìn thấy ngay bộ đề mới.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setRawText(sampleTemplate);
+                setImportNotice(null);
+                setImportError(null);
+              }}
+              className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+            >
+              Dán mẫu ví dụ
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setRawText(sampleTemplate);
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <label className="block space-y-1">
+              <span className="text-xs font-semibold text-slate-700">Môn học</span>
+              <select
+                value={targetSubject}
+                onChange={(e) => setTargetSubject(e.target.value as SubjectId)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700"
+              >
+                {data.subjects.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-semibold text-slate-700">
+                Tên bộ đề mới (tùy chọn)
+              </span>
+              <input
+                type="text"
+                value={newExamTitle}
+                onChange={(e) => setNewExamTitle(e.target.value)}
+                placeholder="VD: Đề ôn tập số 16"
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-semibold text-slate-700">Thời gian (phút)</span>
+              <input
+                type="number"
+                min={5}
+                max={180}
+                value={newExamDuration}
+                onChange={(e) => setNewExamDuration(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono"
+              />
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer">
+              <Upload className="w-4 h-4" />
+              <span>{uploadedFile ? uploadedFile.name : 'Tải tệp văn bản (.txt)'}</span>
+              <input
+                type="file"
+                accept=".txt,.md"
+                onChange={handleFileUpload}
+                className="hidden"
+              />
+            </label>
+
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={publishImmediately}
+                onChange={(e) => setPublishImmediately(e.target.checked)}
+                className="w-4 h-4 accent-emerald-600"
+              />
+              <span>Xuất bản ngay cho học sinh mọi thiết bị</span>
+            </label>
+          </div>
+
+          <textarea
+            rows={11}
+            value={rawText}
+            onChange={(e) => {
+              setRawText(e.target.value);
               setImportNotice(null);
+              setImportError(null);
             }}
-            className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
-          >
-            Dán mẫu ví dụ
-          </button>
-        </div>
+            placeholder="Dán nội dung câu hỏi theo định dạng mẫu tại đây..."
+            className="w-full p-3.5 rounded-xl border border-slate-300 font-mono text-xs leading-relaxed focus:border-sky-600 focus:outline-none"
+          />
 
-        <div className="flex flex-wrap items-center gap-3">
-          <select
-            value={targetSubject}
-            onChange={(e) => setTargetSubject(e.target.value as SubjectId)}
-            className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700"
-          >
-            {data.subjects.map((s) => (
-              <option key={s.id} value={s.id}>
-                Môn: {s.name}
-              </option>
-            ))}
-          </select>
+          {importNotice && (
+            <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm font-semibold text-emerald-800 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{importNotice}</span>
+            </div>
+          )}
 
-          <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer">
-            <Upload className="w-4 h-4" />
-            <span>Tải tệp văn bản (.txt)</span>
-            <input
-              type="file"
-              accept=".txt,.md"
-              onChange={handleFileUpload}
-              className="hidden"
-            />
-          </label>
-        </div>
+          {importError && (
+            <div className="rounded-lg bg-rose-50 border border-rose-200 px-4 py-3 text-sm font-semibold text-rose-800 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{importError}</span>
+            </div>
+          )}
 
-        <textarea
-          rows={12}
-          value={rawText}
-          onChange={(e) => {
-            setRawText(e.target.value);
-            setImportNotice(null);
-          }}
-          placeholder="Dán nội dung câu hỏi theo định dạng mẫu tại đây..."
-          className="w-full p-3.5 rounded-xl border border-slate-300 font-mono text-xs leading-relaxed focus:border-sky-600 focus:outline-none"
-        />
-
-        {importNotice && (
-          <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm font-semibold text-emerald-800 flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{importNotice}</span>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={parsedPreview.length === 0 || isPublishing}
+              onClick={() => void handleCommitImport()}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold disabled:opacity-40 cursor-pointer"
+            >
+              <FileText className="w-4 h-4" />
+              <span>
+                {isPublishing
+                  ? 'Đang xuất bản lên Cloud Firestore...'
+                  : publishImmediately
+                    ? `Xuất bản ${parsedPreview.length} câu lên Cloud Firestore`
+                    : `Lưu nháp ${parsedPreview.length} câu lên Cloud Firestore`}
+              </span>
+            </button>
           </div>
-        )}
+        </div>
 
-        <div className="flex justify-end">
-          <button
-            type="button"
-            disabled={parsedPreview.length === 0}
-            onClick={handleCommitImport}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold disabled:opacity-40 cursor-pointer"
-          >
-            <FileText className="w-4 h-4" />
-            <span>Nhập {parsedPreview.length} câu hỏi vào ngân hàng</span>
-          </button>
+        <div className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <h3 className="font-display text-base font-bold text-slate-900">
+            Xem trước kết quả tách câu hỏi ({parsedPreview.length})
+          </h3>
+          {parsedPreview.length === 0 ? (
+            <p className="text-sm text-slate-500 py-8 text-center">
+              Chưa nhận diện được câu hỏi hợp lệ. Nhấn &ldquo;Dán mẫu ví dụ&rdquo; để xem định dạng chuẩn.
+            </p>
+          ) : (
+            <div className="space-y-3 max-h-[460px] overflow-y-auto pr-1">
+              {parsedPreview.map((q, idx) => (
+                <div key={q.id} className="border border-slate-200 rounded-lg p-3.5 space-y-2 text-sm">
+                  <p className="font-semibold text-slate-900">
+                    {idx + 1}. {q.prompt}
+                  </p>
+                  <ul className="space-y-1 text-xs text-slate-600">
+                    {q.options.map((o) => (
+                      <li
+                        key={o.id}
+                        className={
+                          o.id === q.correctOptionId
+                            ? 'font-bold text-emerald-700'
+                            : ''
+                        }
+                      >
+                        {o.id.toUpperCase()}. {o.text}
+                        {o.id === q.correctOptionId ? ' (Đáp án đúng)' : ''}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
-      <div className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-        <h3 className="font-display text-base font-bold text-slate-900">
-          Xem trước kết quả tách câu hỏi ({parsedPreview.length})
-        </h3>
-        {parsedPreview.length === 0 ? (
-          <p className="text-sm text-slate-500 py-8 text-center">
-            Chưa nhận diện được câu hỏi hợp lệ. Nhấn &ldquo;Dán mẫu ví dụ&rdquo; để xem định dạng chuẩn.
-          </p>
-        ) : (
-          <div className="space-y-3 max-h-[460px] overflow-y-auto pr-1">
-            {parsedPreview.map((q, idx) => (
-              <div key={q.id} className="border border-slate-200 rounded-lg p-3.5 space-y-2 text-sm">
-                <p className="font-semibold text-slate-900">
-                  {idx + 1}. {q.prompt}
-                </p>
-                <ul className="space-y-1 text-xs text-slate-600">
-                  {q.options.map((o) => (
-                    <li
-                      key={o.id}
-                      className={
-                        o.id === q.correctOptionId
-                          ? 'font-bold text-emerald-700'
-                          : ''
-                      }
-                    >
-                      {o.id.toUpperCase()}. {o.text}
-                      {o.id === q.correctOptionId ? ' (Đáp án đúng)' : ''}
-                    </li>
-                  ))}
-                </ul>
+      {/* Recent Cloud Import Jobs */}
+      {adminCloud.importJobs.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200">
+            <h3 className="font-display text-sm font-bold text-slate-900">
+              Lịch sử phiên nhập tài liệu trên Cloud Firestore ({adminCloud.importJobs.length})
+            </h3>
+          </div>
+          <div className="divide-y divide-slate-200">
+            {adminCloud.importJobs.slice(0, 10).map((job) => (
+              <div
+                key={job.id}
+                className="px-5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div>
+                  <span className="font-semibold text-slate-900">{job.summary ?? job.id}</span>
+                  <span className="text-slate-400 mx-1.5">·</span>
+                  <span className="font-mono text-slate-500">Môn: {job.subjectId}</span>
+                </div>
+                <span className="font-mono text-slate-500 tabular-nums">
+                  {new Date(job.createdAtIso).toLocaleString('vi-VN')}
+                </span>
               </div>
             ))}
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 };

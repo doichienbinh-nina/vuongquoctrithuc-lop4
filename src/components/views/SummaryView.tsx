@@ -14,8 +14,8 @@ import {
   Timer,
   Flag,
 } from 'lucide-react';
-import { QUESTION_MAP, getQuestionTypeLabel } from '../../data/questionBank';
-import { getSubjectMeta } from '../../data/subjects';
+import { getQuestionTypeLabel } from '../../data/questionBank';
+import { useSharedCurriculum } from '../../firebase/sharedCurriculumContext';
 import { QuestionGradeResult, SavedSession, StudyMode } from '../../types/curriculum';
 import { gradeQuestion } from '../../utils/gradingEngine';
 import {
@@ -46,6 +46,7 @@ export const SummaryView: React.FC<SummaryViewProps> = ({
   onBackToCatalog,
   onBackToMap,
 }) => {
+  const { questionMap, getSubjectMetaById: getSubjectMeta } = useSharedCurriculum();
   const [expandedSolutions, setExpandedSolutions] = useState<Record<string, boolean>>({});
   const subject = getSubjectMeta(session.subjectId);
   const isMockExam = session.studyMode === 'mock_exam';
@@ -65,7 +66,7 @@ export const SummaryView: React.FC<SummaryViewProps> = ({
   const gradedList = useMemo(() => {
     const rows = session.questionIds
       .map((id, originalIndex) => {
-        const q = QUESTION_MAP[id];
+        const q = questionMap[id];
         if (!q) return null;
         const grade: QuestionGradeResult = gradeQuestion(q, session.answers[id]);
         return { question: q, grade, originalIndex };
@@ -77,7 +78,7 @@ export const SummaryView: React.FC<SummaryViewProps> = ({
       const diff = priority[a.grade.status] - priority[b.grade.status];
       return diff !== 0 ? diff : a.originalIndex - b.originalIndex;
     });
-  }, [session.answers, session.questionIds]);
+  }, [questionMap, session.answers, session.questionIds]);
 
   const wrongOrPartialIds = gradedList
     .filter((r) => r.grade.status !== 'correct')

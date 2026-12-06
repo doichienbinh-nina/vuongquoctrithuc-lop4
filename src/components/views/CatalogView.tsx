@@ -14,15 +14,7 @@ import {
   GraduationCap,
   Clock,
 } from 'lucide-react';
-import { SUBJECTS, getSubjectMeta } from '../../data/subjects';
-import {
-  getExamsBySubject,
-  getLessonsByTopic,
-  getQuestionsByExam,
-  getQuestionsByLesson,
-  getQuestionsByTopic,
-  getTopicsBySubject,
-} from '../../data/questionBank';
+import { useSharedCurriculum } from '../../firebase/sharedCurriculumContext';
 import { MockExamTimerConfig } from '../../firebase/progressService';
 import {
   PracticeMode,
@@ -70,6 +62,16 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   onResumeSession,
   onBackToMap,
 }) => {
+  const {
+    subjects: SUBJECTS,
+    getSubjectMetaById: getSubjectMeta,
+    getExamsBySubject,
+    getLessonsByTopic,
+    getQuestionsByExam,
+    getQuestionsByLesson,
+    getQuestionsByTopic,
+    getTopicsBySubject,
+  } = useSharedCurriculum();
   const [activeMode, setActiveMode] = useState<PracticeMode>('exam');
   const subject = getSubjectMeta(selectedSubjectId);
 

@@ -8,8 +8,8 @@ import {
   Eye,
   RefreshCw,
 } from 'lucide-react';
-import { SUBJECTS, getSubjectMeta } from '../../data/subjects';
 import { useAuth } from '../../firebase/authContext';
+import { useSharedCurriculum } from '../../firebase/sharedCurriculumContext';
 import { fetchCloudSessions } from '../../firebase/progressService';
 import { SavedSession } from '../../types/curriculum';
 
@@ -43,6 +43,7 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
   onOpenCatalog,
 }) => {
   const { user, signInWithGoogle } = useAuth();
+  const { subjects: SUBJECTS, getSubjectMetaById: getSubjectMeta } = useSharedCurriculum();
   const [cloudCount, setCloudCount] = useState<number | null>(null);
   const [isRefreshingCloud, setIsRefreshingCloud] = useState(false);
 

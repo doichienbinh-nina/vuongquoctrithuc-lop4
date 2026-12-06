@@ -8,14 +8,8 @@ import {
   Award,
   RotateCcw,
 } from 'lucide-react';
-import { SUBJECTS, WORLD_MAP_BACKDROP_URL } from '../../data/subjects';
-import { EXAMS, LESSONS, TOPICS } from '../../data/curriculumMeta';
-import {
-  getExamsBySubject,
-  getLessonsBySubject,
-  getQuestionsBySubject,
-  getTopicsBySubject,
-} from '../../data/questionBank';
+import { WORLD_MAP_BACKDROP_URL } from '../../data/subjects';
+import { useSharedCurriculum } from '../../firebase/sharedCurriculumContext';
 import { SavedSession, SubjectId } from '../../types/curriculum';
 
 interface WorldMapHomeProps {
@@ -33,6 +27,16 @@ export const WorldMapHome: React.FC<WorldMapHomeProps> = ({
   onOpenCatalog,
   onOpenProgress,
 }) => {
+  const {
+    subjects: SUBJECTS,
+    exams: EXAMS,
+    topics: TOPICS,
+    lessons: LESSONS,
+    getExamsBySubject,
+    getLessonsBySubject,
+    getQuestionsBySubject,
+    getTopicsBySubject,
+  } = useSharedCurriculum();
   const latestDraft = sessions.find((s) => s.status === 'in_progress');
   const completedSessions = sessions.filter((s) => s.status === 'completed');
   const perfectCount = completedSessions.filter((s) => s.accuracyPercent === 100).length;

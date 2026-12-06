@@ -1,16 +1,21 @@
 import { EXAMS, LESSONS, TOPICS } from '../data/curriculumMeta';
 import { ALL_QUESTIONS } from '../data/questionBank';
 import { SUBJECTS } from '../data/subjects';
-import { Question } from '../types/curriculum';
+import {
+  AdminCloudCollections,
+  questionRecordToQuestion,
+} from '../firebase/sharedDbService';
+import { AppSettingsRecord } from '../firebase/sharedDbTypes';
+import { ExamMeta, LessonMeta, Question, SubjectMeta, TopicMeta } from '../types/curriculum';
 import {
   AdminActivityLog,
   AdminCmsState,
   AdminEffectiveData,
   AdminSystemSettings,
   AuditIssue,
+  EssayManualGrade,
+  ModerationRecord,
 } from './adminTypes';
-
-const ADMIN_CMS_KEY = 'vqtt_admin_cms_v1';
 
 export const DEFAULT_SYSTEM_SETTINGS: AdminSystemSettings = {
   appDisplayName: 'Vương Quốc Tri Thức',
@@ -23,7 +28,7 @@ export const DEFAULT_SYSTEM_SETTINGS: AdminSystemSettings = {
 
 export function createDefaultAdminCmsState(): AdminCmsState {
   return {
-    version: 1,
+    version: 2,
     subjectOverrides: {},
     examOverrides: {},
     customExams: [],
@@ -41,120 +46,202 @@ export function createDefaultAdminCmsState(): AdminCmsState {
   };
 }
 
-export function loadAdminCmsState(): AdminCmsState {
-  try {
-    const raw = localStorage.getItem(ADMIN_CMS_KEY);
-    if (!raw) return createDefaultAdminCmsState();
-    const parsed = JSON.parse(raw) as Partial<AdminCmsState>;
-    return {
-      ...createDefaultAdminCmsState(),
-      ...parsed,
-      systemSettings: {
-        ...DEFAULT_SYSTEM_SETTINGS,
-        ...(parsed.systemSettings ?? {}),
-      },
-    };
-  } catch {
-    return createDefaultAdminCmsState();
+/**
+ * Build AdminEffectiveData directly from Cloud Firestore shared collections
+ * (merged by unique ID with the built-in 537-question baseline — NO LocalStorage primary DB).
+ */
+export function buildEffectiveAdminDataFromCloud(
+  cloud: AdminCloudCollections,
+  appSettings: AppSettingsRecord | null,
+): { cms: AdminCmsState; data: AdminEffectiveData } {
+  // 1. Subjects merged by ID
+  const subjectMap = new Map<string, SubjectMeta & { enabled: boolean }>();
+  for (const s of SUBJECTS) {
+    subjectMap.set(s.id, { ...s, enabled: true });
   }
-}
-
-export function saveAdminCmsState(state: AdminCmsState): void {
-  try {
-    localStorage.setItem(ADMIN_CMS_KEY, JSON.stringify(state));
-  } catch (err) {
-    console.warn('Unable to persist admin CMS state locally:', err);
+  for (const cs of cloud.allSubjects) {
+    const base = subjectMap.get(cs.id);
+    if (base) {
+      subjectMap.set(cs.id, {
+        ...base,
+        name: cs.name || base.name,
+        islandName: cs.islandName || base.islandName,
+        tagline: cs.tagline ?? base.tagline,
+        description: cs.description ?? base.description,
+        imageUrl: cs.imageUrl || base.imageUrl,
+        enabled: cs.status === 'published',
+      });
+    }
   }
-}
+  const subjects = Array.from(subjectMap.values());
 
-export function appendActivityLog(
-  state: AdminCmsState,
-  actorEmail: string,
-  section: string,
-  action: string,
-  detail: string,
-): AdminActivityLog[] {
-  const entry: AdminActivityLog = {
-    id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    timestampIso: new Date().toISOString(),
-    actorEmail,
-    section,
-    action,
-    detail,
-  };
-  return [entry, ...state.activityLogs].slice(0, 200);
-}
-
-export function buildEffectiveAdminData(cms: AdminCmsState): AdminEffectiveData {
-  const subjects = SUBJECTS.map((s) => {
-    const ov = cms.subjectOverrides[s.id];
-    return {
-      ...s,
-      name: ov?.name ?? s.name,
-      islandName: ov?.islandName ?? s.islandName,
-      tagline: ov?.tagline ?? s.tagline,
-      description: ov?.description ?? s.description,
-      enabled: ov?.enabled ?? true,
-    };
-  });
-
-  const exams = [...EXAMS, ...cms.customExams].map((ex) => {
-    const ov = cms.examOverrides[ex.id];
-    return {
-      ...ex,
-      title: ov?.title ?? ex.title,
-      durationMinutes: ov?.durationMinutes ?? ex.durationMinutes,
-      published: ov?.published ?? true,
-    };
-  });
-
-  const topics = [...TOPICS, ...cms.customTopics]
-    .map((t) => {
-      const ov = cms.topicOverrides[t.id];
-      return {
-        ...t,
-        title: ov?.title ?? t.title,
-        description: ov?.description ?? t.description,
-        order: ov?.order ?? t.order,
-      };
-    })
-    .sort((a, b) => a.order - b.order);
-
-  const lessons = [...LESSONS, ...cms.customLessons]
-    .map((l) => {
-      const ov = cms.lessonOverrides[l.id];
-      return {
-        ...l,
-        title: ov?.title ?? l.title,
-        summary: ov?.summary ?? l.summary,
-        order: ov?.order ?? l.order,
-      };
-    })
-    .sort((a, b) => a.order - b.order);
-
-  const deletedSet = new Set(cms.deletedQuestionIds);
-  const questions: Question[] = [...ALL_QUESTIONS, ...cms.customQuestions]
-    .filter((q) => !deletedSet.has(q.id))
-    .map((q) => {
-      const ov = cms.questionOverrides[q.id];
-      if (!ov) return q;
-      return {
-        ...q,
-        ...ov,
-        hints: {
-          ...q.hints,
-          ...(ov.hints ?? {}),
-        },
-      } as Question;
+  // 2. Exams merged by ID
+  const examMap = new Map<string, ExamMeta & { published: boolean }>();
+  for (const ex of EXAMS) {
+    examMap.set(ex.id, { ...ex, published: true });
+  }
+  for (const ce of cloud.allExamSets) {
+    examMap.set(ce.id, {
+      id: ce.id,
+      subjectId: ce.subjectId,
+      code: ce.code,
+      title: ce.title,
+      durationMinutes: ce.durationMinutes,
+      description: ce.description ?? '',
+      difficulty: ce.difficulty,
+      published: ce.status === 'published',
     });
+  }
+  const exams = Array.from(examMap.values());
+
+  // 3. Topics merged by ID
+  const topicMap = new Map<string, TopicMeta>();
+  for (const t of TOPICS) topicMap.set(t.id, t);
+  for (const ct of cloud.allTopics) {
+    if (ct.status === 'archived') {
+      topicMap.delete(ct.id);
+    } else {
+      topicMap.set(ct.id, {
+        id: ct.id,
+        subjectId: ct.subjectId,
+        title: ct.title,
+        description: ct.description ?? '',
+        order: ct.order,
+      });
+    }
+  }
+  const topics = Array.from(topicMap.values()).sort((a, b) => a.order - b.order);
+
+  // 4. Lessons merged by ID
+  const lessonMap = new Map<string, LessonMeta>();
+  for (const l of LESSONS) lessonMap.set(l.id, l);
+  for (const cl of cloud.allLessons) {
+    if (cl.status === 'archived') {
+      lessonMap.delete(cl.id);
+    } else {
+      lessonMap.set(cl.id, {
+        id: cl.id,
+        subjectId: cl.subjectId,
+        topicId: cl.topicId,
+        title: cl.title,
+        summary: cl.summary ?? '',
+        estimatedMinutes: cl.estimatedMinutes,
+        order: cl.order,
+      });
+    }
+  }
+  const lessons = Array.from(lessonMap.values()).sort((a, b) => a.order - b.order);
+
+  // 5. Questions merged by ID
+  const questionMap = new Map<string, Question>();
+  const builtInIds = new Set(ALL_QUESTIONS.map((q) => q.id));
+  for (const q of ALL_QUESTIONS) questionMap.set(q.id, q);
+
+  const customQuestions: Question[] = [];
+  const deletedQuestionIds: string[] = [];
+
+  for (const cq of cloud.allQuestions) {
+    if (cq.status === 'archived') {
+      questionMap.delete(cq.id);
+      deletedQuestionIds.push(cq.id);
+    } else {
+      const hydrated = questionRecordToQuestion(cq);
+      questionMap.set(hydrated.id, hydrated);
+      if (!builtInIds.has(hydrated.id)) {
+        customQuestions.push(hydrated);
+      }
+    }
+  }
+  const questions = Array.from(questionMap.values());
+
+  // 6. Moderation map from /reviewQueue
+  const moderationMap: Record<string, ModerationRecord> = {};
+  for (const rq of cloud.reviewQueue) {
+    moderationMap[rq.questionId] = {
+      status: rq.status,
+      note: rq.note,
+      updatedAtIso: rq.updatedAtIso,
+      reviewerEmail: rq.reviewerEmail,
+    };
+  }
+
+  // 7. Essay manual grades from /studentAnswers
+  const essayGrades: Record<string, EssayManualGrade> = {};
+  for (const sa of cloud.studentAnswers) {
+    if (sa.status === 'teacher_graded' && typeof sa.teacherEarnedPoints === 'number') {
+      const key = `${sa.attemptId}__${sa.questionId}`;
+      essayGrades[key] = {
+        sessionId: sa.attemptId,
+        questionId: sa.questionId,
+        earnedPoints: sa.teacherEarnedPoints,
+        maxPoints: sa.maxPoints,
+        teacherFeedback: sa.teacherFeedback ?? '',
+        gradedAtIso: sa.updatedAtIso,
+        graderEmail: sa.gradedBy,
+      };
+    }
+  }
+
+  // 8. Activity logs from /adminLogs
+  const activityLogs: AdminActivityLog[] = cloud.adminLogs.map((l) => ({
+    id: l.id,
+    timestampIso: l.createdAtIso,
+    actorEmail: l.actorEmail,
+    section: l.section,
+    action: l.action,
+    detail: l.detail,
+  }));
+
+  // 9. System settings from /appSettings/global
+  const systemSettings: AdminSystemSettings = appSettings
+    ? {
+        appDisplayName: appSettings.appDisplayName,
+        defaultShuffleOptions: appSettings.defaultShuffleOptions,
+        defaultSoundEnabled: appSettings.defaultSoundEnabled,
+        allowGuestPractice: appSettings.allowGuestPractice,
+        mockExamLowTimePercent: appSettings.mockExamLowTimePercent,
+        announcementBanner: appSettings.announcementBanner ?? '',
+      }
+    : { ...DEFAULT_SYSTEM_SETTINGS };
+
+  const cms: AdminCmsState = {
+    version: 2,
+    subjectOverrides: {},
+    examOverrides: {},
+    customExams: cloud.allExamSets
+      .filter((e) => !EXAMS.some((base) => base.id === e.id))
+      .map((ce) => ({
+        id: ce.id,
+        subjectId: ce.subjectId,
+        code: ce.code,
+        title: ce.title,
+        durationMinutes: ce.durationMinutes,
+        description: ce.description ?? '',
+        difficulty: ce.difficulty,
+      })),
+    topicOverrides: {},
+    customTopics: [],
+    lessonOverrides: {},
+    customLessons: [],
+    questionOverrides: {},
+    customQuestions,
+    deletedQuestionIds,
+    moderationMap,
+    essayGrades,
+    activityLogs,
+    systemSettings,
+  };
 
   return {
-    subjects,
-    exams,
-    topics,
-    lessons,
-    questions,
-    moderationMap: cms.moderationMap,
+    cms,
+    data: {
+      subjects,
+      exams,
+      topics,
+      lessons,
+      questions,
+      moderationMap,
+    },
   };
 }
 
@@ -164,7 +251,6 @@ const FORBIDDEN_PATTERN =
 export function runQuestionBankAudit(data: AdminEffectiveData): AuditIssue[] {
   const issues: AuditIssue[] = [];
 
-  // 1. Per-question validation
   for (const q of data.questions) {
     if (/^\s*[:;.\-–—]/.test(q.prompt)) {
       issues.push({
@@ -247,7 +333,6 @@ export function runQuestionBankAudit(data: AdminEffectiveData): AuditIssue[] {
     }
   }
 
-  // 2. Exam score sum check
   for (const exam of data.exams) {
     const examQs = data.questions.filter((q) => q.examIds.includes(exam.id));
     if (examQs.length === 0) {
@@ -274,7 +359,6 @@ export function runQuestionBankAudit(data: AdminEffectiveData): AuditIssue[] {
     }
   }
 
-  // 3. Lessons with 0 questions
   for (const lesson of data.lessons) {
     const count = data.questions.filter((q) => q.lessonId === lesson.id).length;
     if (count === 0) {
