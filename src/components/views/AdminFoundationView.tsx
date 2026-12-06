@@ -31,11 +31,13 @@ import { SubjectId } from '../../types/curriculum';
 interface AdminFoundationViewProps {
   mockTimerConfig: MockExamTimerConfig;
   onUpdateMockTimerConfig: (nextConfig: MockExamTimerConfig) => void;
+  onBackToMap?: () => void;
 }
 
 export const AdminFoundationView: React.FC<AdminFoundationViewProps> = ({
   mockTimerConfig,
   onUpdateMockTimerConfig,
+  onBackToMap,
 }) => {
   const { user, profile, isOwner, connectionState, signInWithGoogle } = useAuth();
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
@@ -52,6 +54,7 @@ export const AdminFoundationView: React.FC<AdminFoundationViewProps> = ({
   const projectInfo = getFirebaseProjectInfo();
 
   const handleSaveTimers = () => {
+    if (!user || !isOwner) return;
     const next: MockExamTimerConfig = {};
     for (const s of SUBJECTS) {
       const raw = timerDraft[s.id]?.trim();
@@ -69,6 +72,7 @@ export const AdminFoundationView: React.FC<AdminFoundationViewProps> = ({
   };
 
   const handleResetTimers = () => {
+    if (!user || !isOwner) return;
     const cleared = {} as Record<SubjectId, string>;
     for (const s of SUBJECTS) {
       cleared[s.id] = '';
@@ -105,6 +109,31 @@ export const AdminFoundationView: React.FC<AdminFoundationViewProps> = ({
       setIsSyncing(false);
     }
   };
+
+  if (!user || !isOwner) {
+    return (
+      <section className="game-surface rounded-3xl p-8 max-w-xl mx-auto text-center space-y-4">
+        <div className="w-14 h-14 rounded-2xl bg-rose-50 border-2 border-rose-200 text-rose-600 flex items-center justify-center mx-auto">
+          <Lock className="w-7 h-7" />
+        </div>
+        <h1 className="font-display text-2xl font-extrabold text-slate-950">
+          Không có quyền truy cập khu vực quản trị
+        </h1>
+        <p className="text-base text-slate-700 leading-relaxed">
+          Chế độ khách và tài khoản học sinh không được phép truy cập khu vực quản trị. Chỉ tài khoản Chủ sở hữu đã đăng nhập mới có quyền mở trang này.
+        </p>
+        {onBackToMap && (
+          <button
+            type="button"
+            onClick={onBackToMap}
+            className="inline-flex items-center justify-center px-6 py-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-base font-bold game-btn-primary cursor-pointer"
+          >
+            Quay về Bản đồ
+          </button>
+        )}
+      </section>
+    );
+  }
 
   return (
     <div className="space-y-8">

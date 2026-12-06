@@ -37,7 +37,7 @@ function createSessionId(prefix: string): string {
 }
 
 const AppShell: React.FC = () => {
-  const { user, updateLearnerStats, authError } = useAuth();
+  const { user, isOwner, authReady, updateLearnerStats, authError } = useAuth();
   const [route, setRoute] = useState<AppRoute>('map');
   const [selectedSubjectId, setSelectedSubjectId] = useState<SubjectId>('toan');
   const [studyMode, setStudyMode] = useState<StudyMode>('practice');
@@ -57,6 +57,13 @@ const AppShell: React.FC = () => {
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [route]);
+
+  // Immediately kick guests or non-owner accounts out of the admin route (e.g. after sign-out)
+  useEffect(() => {
+    if (route === 'admin' && authReady && (!user || !isOwner)) {
+      setRoute('map');
+    }
+  }, [authReady, isOwner, route, user]);
 
   const handleToggleSound = useCallback(() => {
     setSoundEnabled((prev) => {
@@ -252,9 +259,16 @@ const AppShell: React.FC = () => {
     [syncedSessionIds, user],
   );
 
-  const handleNavigate = useCallback((nextRoute: 'map' | 'catalog' | 'progress' | 'admin') => {
-    setRoute(nextRoute);
-  }, []);
+  const handleNavigate = useCallback(
+    (nextRoute: 'map' | 'catalog' | 'progress' | 'admin') => {
+      if (nextRoute === 'admin' && (!user || !isOwner)) {
+        setRoute('map');
+        return;
+      }
+      setRoute(nextRoute);
+    },
+    [isOwner, user],
+  );
 
   return (
     <div className="min-h-screen flex flex-col bg-[#EEF4FA] text-slate-900">
@@ -360,10 +374,11 @@ const AppShell: React.FC = () => {
           />
         )}
 
-        {route === 'admin' && (
+        {route === 'admin' && user && isOwner && (
           <AdminFoundationView
             mockTimerConfig={mockTimerConfig}
             onUpdateMockTimerConfig={handleUpdateMockTimerConfig}
+            onBackToMap={() => setRoute('map')}
           />
         )}
       </main>

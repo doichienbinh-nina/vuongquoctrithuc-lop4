@@ -17,7 +17,7 @@ export const Header: React.FC<HeaderProps> = ({ activeRoute, onNavigate }) => {
     { id: 'map', label: 'Bản đồ' },
     { id: 'catalog', label: 'Mục lục' },
     { id: 'progress', label: 'Tiến độ' },
-    { id: 'admin', label: isOwner ? 'Quản trị' : 'Hệ thống' },
+    ...(user && isOwner ? [{ id: 'admin' as const, label: 'Quản trị' }] : []),
   ];
 
   const handleNavClick = (id: 'map' | 'catalog' | 'progress' | 'admin') => {
