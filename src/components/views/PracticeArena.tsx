@@ -17,7 +17,7 @@ import {
   Sparkles,
   Trophy,
 } from 'lucide-react';
-import { QUESTION_MAP, getDifficultyLabel, getQuestionTypeLabel } from '../../data/questionBank';
+import { QUESTION_MAP, getQuestionTypeLabel } from '../../data/questionBank';
 import { getSubjectMeta } from '../../data/subjects';
 import {
   MultipleChoiceAnswer,
@@ -797,8 +797,7 @@ export const PracticeArena: React.FC<PracticeArenaProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b-2 border-slate-100">
               <div className="text-sm sm:text-base font-bold text-slate-700">
                 Câu {session.currentIndex + 1}/{questions.length} ·{' '}
-                {getQuestionTypeLabel(currentQuestion.type)} ·{' '}
-                {getDifficultyLabel(currentQuestion.difficulty)}
+                {getQuestionTypeLabel(currentQuestion.type)}
               </div>
 
               <div className="flex items-center gap-3">
