@@ -104,13 +104,50 @@ export const SharedCurriculumProvider: React.FC<{ children: React.ReactNode }> =
       cloud.examSets.length >= EXAMS.length &&
       cloud.questions.length >= ALL_QUESTIONS.length;
 
-    // 1. Subjects merged by ID
+    const hidden = cloud.appSettings?.hiddenBaselineIds;
+    const hiddenSubjects = new Set(hidden?.subjects ?? []);
+    const hiddenTopics = new Set(hidden?.topics ?? []);
+    const hiddenLessons = new Set(hidden?.lessons ?? []);
+    const hiddenExams = new Set(hidden?.exams ?? []);
+    const hiddenQuestions = new Set(hidden?.questions ?? []);
+
+    // 1. Subjects merged by ID (supports editing, hiding, deleting, AND newly added custom subjects!)
     const subjectById = new Map<SubjectId, SubjectMeta>();
     for (const s of SUBJECTS) {
-      subjectById.set(s.id, s);
+      if (!hiddenSubjects.has(s.id)) {
+        subjectById.set(s.id, s);
+      }
     }
+    const fallbackAccentPalettes = [
+      {
+        accentHex: '#0284C7',
+        accentBgClass: 'bg-sky-600',
+        accentTextClass: 'text-sky-700',
+        accentBorderClass: 'border-sky-300',
+        accentSoftBgClass: 'bg-sky-50',
+        shadowHex: '#0369A1',
+      },
+      {
+        accentHex: '#059669',
+        accentBgClass: 'bg-emerald-600',
+        accentTextClass: 'text-emerald-700',
+        accentBorderClass: 'border-emerald-300',
+        accentSoftBgClass: 'bg-emerald-50',
+        shadowHex: '#047857',
+      },
+      {
+        accentHex: '#7C3AED',
+        accentBgClass: 'bg-violet-600',
+        accentTextClass: 'text-violet-700',
+        accentBorderClass: 'border-violet-300',
+        accentSoftBgClass: 'bg-violet-50',
+        shadowHex: '#6D28D9',
+      },
+    ];
+    let customSubjIdx = 0;
     for (const cs of cloud.subjects) {
-      const existing = subjectById.get(cs.id);
+      if (hiddenSubjects.has(cs.id)) continue;
+      const existing = SUBJECTS.find((s) => s.id === cs.id);
       if (existing) {
         subjectById.set(cs.id, {
           ...existing,
@@ -120,9 +157,22 @@ export const SharedCurriculumProvider: React.FC<{ children: React.ReactNode }> =
           description: cs.description ?? existing.description,
           imageUrl: cs.imageUrl || existing.imageUrl,
         });
+      } else {
+        const pal = fallbackAccentPalettes[customSubjIdx % fallbackAccentPalettes.length];
+        customSubjIdx += 1;
+        subjectById.set(cs.id, {
+          id: cs.id,
+          name: cs.name,
+          islandName: cs.islandName || `Đảo ${cs.name}`,
+          tagline: cs.tagline || 'Môn học mở rộng',
+          description: cs.description || 'Nội dung luyện tập do giáo viên biên soạn.',
+          imageUrl: cs.imageUrl || SUBJECTS[0].imageUrl,
+          ...pal,
+        });
       }
     }
     const subjects = Array.from(subjectById.values());
+    const visibleSubjectIds = new Set(subjects.map((s) => s.id));
     const subjectMap = subjects.reduce(
       (acc, s) => {
         acc[s.id] = s;
@@ -134,9 +184,14 @@ export const SharedCurriculumProvider: React.FC<{ children: React.ReactNode }> =
     // 2. Topics merged by ID
     const topicById = new Map<string, TopicMeta>();
     if (!isFullCloudBankSeeded) {
-      for (const t of TOPICS) topicById.set(t.id, t);
+      for (const t of TOPICS) {
+        if (!hiddenTopics.has(t.id) && visibleSubjectIds.has(t.subjectId)) {
+          topicById.set(t.id, t);
+        }
+      }
     }
     for (const ct of cloud.topics) {
+      if (hiddenTopics.has(ct.id) || !visibleSubjectIds.has(ct.subjectId)) continue;
       topicById.set(ct.id, {
         id: ct.id,
         subjectId: ct.subjectId,
@@ -150,9 +205,24 @@ export const SharedCurriculumProvider: React.FC<{ children: React.ReactNode }> =
     // 3. Lessons merged by ID
     const lessonById = new Map<string, LessonMeta>();
     if (!isFullCloudBankSeeded) {
-      for (const l of LESSONS) lessonById.set(l.id, l);
+      for (const l of LESSONS) {
+        if (
+          !hiddenLessons.has(l.id) &&
+          !hiddenTopics.has(l.topicId) &&
+          visibleSubjectIds.has(l.subjectId)
+        ) {
+          lessonById.set(l.id, l);
+        }
+      }
     }
     for (const cl of cloud.lessons) {
+      if (
+        hiddenLessons.has(cl.id) ||
+        hiddenTopics.has(cl.topicId) ||
+        !visibleSubjectIds.has(cl.subjectId)
+      ) {
+        continue;
+      }
       lessonById.set(cl.id, {
         id: cl.id,
         subjectId: cl.subjectId,
@@ -168,9 +238,14 @@ export const SharedCurriculumProvider: React.FC<{ children: React.ReactNode }> =
     // 4. ExamSets merged by ID (any newly published cloud exam appears immediately across devices!)
     const examById = new Map<string, ExamMeta>();
     if (!isFullCloudBankSeeded) {
-      for (const ex of EXAMS) examById.set(ex.id, ex);
+      for (const ex of EXAMS) {
+        if (!hiddenExams.has(ex.id) && visibleSubjectIds.has(ex.subjectId)) {
+          examById.set(ex.id, ex);
+        }
+      }
     }
     for (const ce of cloud.examSets) {
+      if (hiddenExams.has(ce.id) || !visibleSubjectIds.has(ce.subjectId)) continue;
       examById.set(ce.id, {
         id: ce.id,
         subjectId: ce.subjectId,
@@ -196,9 +271,14 @@ export const SharedCurriculumProvider: React.FC<{ children: React.ReactNode }> =
     // 6. Questions merged by ID (with cloud AnswerKeys & ScoringRubrics applied)
     const questionById = new Map<string, Question>();
     if (!isFullCloudBankSeeded) {
-      for (const q of ALL_QUESTIONS) questionById.set(q.id, q);
+      for (const q of ALL_QUESTIONS) {
+        if (!hiddenQuestions.has(q.id) && visibleSubjectIds.has(q.subjectId)) {
+          questionById.set(q.id, q);
+        }
+      }
     }
     for (const cq of cloud.questions) {
+      if (hiddenQuestions.has(cq.id) || !visibleSubjectIds.has(cq.subjectId)) continue;
       const hydrated = questionRecordToQuestion(cq);
       const ak = answerKeysByQuestionId[hydrated.id];
       const rb = rubricsByQuestionId[hydrated.id];

@@ -58,6 +58,7 @@ const AppShell: React.FC = () => {
     isSigningIn,
     updateLearnerStats,
     authError,
+    authErrorCode,
     clearAuthError,
     signInWithGoogleRedirect,
   } = useAuth();
@@ -335,10 +336,6 @@ const AppShell: React.FC = () => {
   const handleNavigate = useCallback(
     (nextRoute: 'map' | 'catalog' | 'progress' | 'admin') => {
       if (nextRoute === 'admin') {
-        if (!user || !isOwner) {
-          setRoute('map');
-          return;
-        }
         window.history.pushState(null, '', '/admin');
         setRoute('admin');
         return;
@@ -348,7 +345,7 @@ const AppShell: React.FC = () => {
       }
       setRoute(nextRoute);
     },
-    [isOwner, user],
+    [],
   );
 
   // Dedicated standalone Admin Area (/admin) — completely distinct from student game shell
@@ -379,14 +376,16 @@ const AppShell: React.FC = () => {
           >
             <p className="font-semibold leading-relaxed">{authError}</p>
             <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={isSigningIn}
-                onClick={() => void signInWithGoogleRedirect()}
-                className="px-3.5 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-50"
-              >
-                Thử đăng nhập chuyển hướng
-              </button>
+              {authErrorCode !== 'auth/owner-only' && (
+                <button
+                  type="button"
+                  disabled={isSigningIn}
+                  onClick={() => void signInWithGoogleRedirect()}
+                  className="px-3.5 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  Thử đăng nhập chuyển hướng
+                </button>
+              )}
               <button
                 type="button"
                 onClick={clearAuthError}

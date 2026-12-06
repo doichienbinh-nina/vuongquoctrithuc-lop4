@@ -110,6 +110,14 @@ function formatFirebaseAuthError(error: unknown): { code: string; message: strin
   }
 }
 
+function isAuthorizedOwnerAccount(firebaseUser: User | null): boolean {
+  return Boolean(
+    firebaseUser &&
+      firebaseUser.emailVerified &&
+      firebaseUser.email?.toLowerCase() === OWNER_EMAIL.toLowerCase(),
+  );
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfileRecord | null>(null);
@@ -124,39 +132,54 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     void testConnection().then(setConnectionState);
   }, []);
 
+  const rejectNonOwnerAccount = useCallback(async (attemptedEmail?: string | null) => {
+    try {
+      await firebaseSignOut(auth);
+    } catch {
+      // Ignore secondary signOut failure
+    }
+    setUser(null);
+    setProfile(null);
+    setIsOwner(false);
+    setAuthErrorCode('auth/owner-only');
+    setAuthError(
+      `Chỉ tài khoản Chủ sở hữu mới được phép đăng nhập hệ thống. Tài khoản "${attemptedEmail || 'không xác định'}" không có quyền đăng nhập và đã bị từ chối.`,
+    );
+  }, []);
+
   // Complete any pending Google Redirect sign-in on mount
   useEffect(() => {
     let active = true;
-    getRedirectResult(auth, browserPopupRedirectResolver).catch((error) => {
-      if (!active) return;
-      const formatted = formatFirebaseAuthError(error);
-      if (formatted) {
-        console.error('Google Redirect Sign-In error:', formatted.code, error);
-        setAuthErrorCode(formatted.code);
-        setAuthError(formatted.message);
-      }
-    });
+    getRedirectResult(auth, browserPopupRedirectResolver)
+      .then(async (cred) => {
+        if (!active || !cred?.user) return;
+        if (!isAuthorizedOwnerAccount(cred.user)) {
+          await rejectNonOwnerAccount(cred.user.email);
+        }
+      })
+      .catch((error) => {
+        if (!active) return;
+        const formatted = formatFirebaseAuthError(error);
+        if (formatted) {
+          console.error('Google Redirect Sign-In error:', formatted.code, error);
+          setAuthErrorCode(formatted.code);
+          setAuthError(formatted.message);
+        }
+      });
     return () => {
       active = false;
     };
-  }, []);
+  }, [rejectNonOwnerAccount]);
 
   const ensureUserProfile = useCallback(async (firebaseUser: User) => {
     const uid = firebaseUser.uid;
-    const isBootstrapped =
-      firebaseUser.emailVerified &&
-      firebaseUser.email?.toLowerCase() === OWNER_EMAIL.toLowerCase();
-
-    let adminGrantExists = false;
-    try {
-      const adminSnap = await getDoc(doc(db, 'admins', uid));
-      adminGrantExists = adminSnap.exists();
-    } catch {
-      adminGrantExists = false;
+    const isBootstrapped = isAuthorizedOwnerAccount(firebaseUser);
+    if (!isBootstrapped) {
+      await rejectNonOwnerAccount(firebaseUser.email);
+      return;
     }
 
-    const resolvedIsOwner = Boolean(isBootstrapped || adminGrantExists);
-    setIsOwner(resolvedIsOwner);
+    setIsOwner(true);
 
     const userRef = doc(db, 'users', uid);
     try {
@@ -165,9 +188,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const data = snap.data();
         setProfile({
           uid,
-          displayName: String(data.displayName || firebaseUser.displayName || 'Học sinh'),
+          displayName: String(data.displayName || firebaseUser.displayName || 'Chủ sở hữu'),
           photoUrl: typeof data.photoUrl === 'string' ? data.photoUrl : undefined,
-          role: data.role === 'owner' || resolvedIsOwner ? 'owner' : 'student',
+          role: 'owner',
           gradeLevel: typeof data.gradeLevel === 'number' ? data.gradeLevel : 4,
           totalXp: typeof data.totalXp === 'number' ? data.totalXp : 0,
           completedSessions:
@@ -175,13 +198,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           perfectSessions:
             typeof data.perfectSessions === 'number' ? data.perfectSessions : 0,
         });
-      } else if (firebaseUser.emailVerified) {
-        const displayName = (firebaseUser.displayName || 'Nhà thám hiểm').slice(0, 100);
-        const role: 'student' | 'owner' = isBootstrapped ? 'owner' : 'student';
+      } else {
+        const displayName = (firebaseUser.displayName || 'Chủ sở hữu').slice(0, 100);
         const payload: Record<string, unknown> = {
           uid,
           displayName,
-          role,
+          role: 'owner',
           gradeLevel: 4,
           totalXp: 0,
           completedSessions: 0,
@@ -197,7 +219,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           uid,
           displayName,
           photoUrl: typeof payload.photoUrl === 'string' ? payload.photoUrl : undefined,
-          role,
+          role: 'owner',
           gradeLevel: 4,
           totalXp: 0,
           completedSessions: 0,
@@ -207,28 +229,34 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
     }
-  }, []);
+  }, [rejectNonOwnerAccount]);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
-      setAuthError(null);
-      setAuthErrorCode(null);
       if (nextUser) {
+        if (!isAuthorizedOwnerAccount(nextUser)) {
+          await rejectNonOwnerAccount(nextUser.email);
+          setAuthReady(true);
+          return;
+        }
+        setUser(nextUser);
+        setAuthError(null);
+        setAuthErrorCode(null);
         try {
           await ensureUserProfile(nextUser);
         } catch (err) {
           console.error('Failed syncing profile:', err);
-          setAuthError('Đã đăng nhập nhưng tạm chưa đồng bộ được hồ sơ đám mây. Bạn vẫn có thể sử dụng bình thường.');
+          setAuthError('Đã đăng nhập Chủ sở hữu nhưng tạm chưa đồng bộ được hồ sơ đám mây.');
         }
       } else {
+        setUser(null);
         setProfile(null);
         setIsOwner(false);
       }
       setAuthReady(true);
     });
     return unsubscribe;
-  }, [ensureUserProfile]);
+  }, [ensureUserProfile, rejectNonOwnerAccount]);
 
   const clearAuthError = useCallback(() => {
     setAuthError(null);
@@ -241,7 +269,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAuthError(null);
     setAuthErrorCode(null);
     try {
-      await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
+      const cred = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
+      if (!isAuthorizedOwnerAccount(cred.user)) {
+        await rejectNonOwnerAccount(cred.user.email);
+      }
     } catch (error) {
       const formatted = formatFirebaseAuthError(error);
       if (formatted) {
@@ -252,7 +283,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } finally {
       setIsSigningIn(false);
     }
-  }, [isSigningIn]);
+  }, [isSigningIn, rejectNonOwnerAccount]);
 
   const signInWithGoogleRedirect = useCallback(async () => {
     if (isSigningIn) return;

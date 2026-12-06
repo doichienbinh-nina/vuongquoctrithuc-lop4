@@ -506,9 +506,19 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidHiddenBaselineIds(hb) {
+      return hb is map
+        && hb.keys().hasOnly(['subjects', 'exams', 'topics', 'lessons', 'questions'])
+        && (!('subjects' in hb) || isValidStringList(hb.subjects, 100))
+        && (!('exams' in hb) || isValidStringList(hb.exams, 300))
+        && (!('topics' in hb) || isValidStringList(hb.topics, 300))
+        && (!('lessons' in hb) || isValidStringList(hb.lessons, 500))
+        && (!('questions' in hb) || isValidStringList(hb.questions, 1000));
+    }
+
     function isValidAppSettingsRecord(data, settingId) {
       return data.keys().hasAll(['id', 'appDisplayName', 'defaultShuffleOptions', 'defaultSoundEnabled', 'allowGuestPractice', 'mockExamLowTimePercent', 'mockExamTimers', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'appDisplayName', 'defaultShuffleOptions', 'defaultSoundEnabled', 'allowGuestPractice', 'mockExamLowTimePercent', 'mockExamTimers', 'announcementBanner', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'appDisplayName', 'defaultShuffleOptions', 'defaultSoundEnabled', 'allowGuestPractice', 'mockExamLowTimePercent', 'mockExamTimers', 'announcementBanner', 'hiddenBaselineIds', 'status', 'createdAt', 'updatedAt'])
         && data.id == settingId
         && isValidId(data.id) && data.id.size() <= 64
         && data.appDisplayName is string && data.appDisplayName.size() >= 1 && data.appDisplayName.size() <= 120
@@ -518,6 +528,7 @@ service cloud.firestore {
         && data.mockExamLowTimePercent is number && data.mockExamLowTimePercent >= 5 && data.mockExamLowTimePercent <= 50
         && data.mockExamTimers is map && data.mockExamTimers.size() <= 20
         && isValidOptString(data, 'announcementBanner', 400)
+        && (!('hiddenBaselineIds' in data) || isValidHiddenBaselineIds(data.hiddenBaselineIds))
         && data.status in ['published', 'draft']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -530,11 +541,11 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
 
-      allow create: if isVerified()
+      allow create: if isBootstrappedOwner()
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && isOwner(userId)
-        && (incoming().role == 'student' || isBootstrappedOwner())
+        && incoming().role == 'owner'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
@@ -1319,7 +1330,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'appDisplayName', 'defaultShuffleOptions', 'defaultSoundEnabled',
           'allowGuestPractice', 'mockExamLowTimePercent', 'mockExamTimers',
-          'announcementBanner', 'status', 'updatedAt'
+          'announcementBanner', 'hiddenBaselineIds', 'status', 'updatedAt'
         ]);
 
       allow delete: if isBootstrappedOwner() && isValidId(settingId);

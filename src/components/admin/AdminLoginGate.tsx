@@ -70,13 +70,13 @@ export const AdminLoginGate: React.FC<AdminLoginGateProps> = ({
             </div>
             <h1 className="font-display text-2xl font-bold text-slate-950">
               {user
-                ? 'Tài khoản không có quyền quản trị'
-                : 'Đăng nhập Khu vực Quản trị'}
+                ? 'Tài khoản không có quyền đăng nhập'
+                : 'Đăng nhập dành riêng cho Chủ sở hữu'}
             </h1>
             <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
               {user
-                ? `Bạn đang đăng nhập bằng tài khoản ${user.email}. Khu vực quản trị chỉ dành cho tài khoản Chủ sở hữu (${OWNER_EMAIL}).`
-                : 'Chế độ khách không được phép truy cập khu vực quản trị. Vui lòng đăng nhập bằng tài khoản Google Chủ sở hữu để mở bảng điều khiển.'}
+                ? `Tài khoản ${user.email} không được phép đăng nhập. Chỉ duy nhất Chủ sở hữu (${OWNER_EMAIL}) mới có quyền đăng nhập vào hệ thống.`
+                : 'Chỉ duy nhất tài khoản Chủ sở hữu mới được phép đăng nhập. Tất cả các tài khoản khác đều bị chặn đăng nhập tự động. Học sinh làm bài trực tiếp mà không cần đăng nhập.'}
             </p>
           </div>
 
@@ -88,7 +88,11 @@ export const AdminLoginGate: React.FC<AdminLoginGateProps> = ({
               <div className="flex items-start gap-2.5">
                 <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
                 <div className="space-y-1">
-                  <p className="font-bold">Không thể hoàn tất đăng nhập</p>
+                  <p className="font-bold">
+                    {authErrorCode === 'auth/owner-only'
+                      ? 'Truy cập bị từ chối — Chỉ Chủ sở hữu được phép đăng nhập'
+                      : 'Không thể hoàn tất đăng nhập'}
+                  </p>
                   <p className="leading-relaxed">{authError}</p>
                 </div>
               </div>
@@ -111,20 +115,22 @@ export const AdminLoginGate: React.FC<AdminLoginGateProps> = ({
                 <LogIn className="w-4 h-4" />
                 <span>
                   {isSigningIn
-                    ? 'Đang mở cửa sổ đăng nhập Google...'
-                    : 'Đăng nhập Google (Chủ sở hữu)'}
+                    ? 'Đang xác thực tài khoản Chủ sở hữu...'
+                    : 'Đăng nhập Google (Chỉ Chủ sở hữu)'}
                 </span>
               </button>
 
-              <button
-                type="button"
-                disabled={isSigningIn}
-                onClick={() => void signInWithGoogleRedirect()}
-                className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-semibold transition-colors cursor-pointer disabled:opacity-60"
-              >
-                <ExternalLink className="w-4 h-4 text-slate-600" />
-                <span>Đăng nhập chuyển hướng (khi trình duyệt chặn popup)</span>
-              </button>
+              {authErrorCode !== 'auth/owner-only' && (
+                <button
+                  type="button"
+                  disabled={isSigningIn}
+                  onClick={() => void signInWithGoogleRedirect()}
+                  className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <ExternalLink className="w-4 h-4 text-slate-600" />
+                  <span>Đăng nhập chuyển hướng (khi trình duyệt chặn popup)</span>
+                </button>
+              )}
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-3">

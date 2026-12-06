@@ -479,6 +479,7 @@
         "mockExamLowTimePercent": { "type": "number" },
         "mockExamTimers": { "type": "object" },
         "announcementBanner": { "type": "string", "maxLength": 400 },
+        "hiddenBaselineIds": { "type": "object" },
         "status": { "type": "string", "enum": ["published", "draft"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

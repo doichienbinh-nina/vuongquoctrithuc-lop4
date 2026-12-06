@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { LogIn, LogOut, Menu, X } from 'lucide-react';
+import { LogOut, Menu, X } from 'lucide-react';
 import { useAuth } from '../firebase/authContext';
 
 export type AppRoute = 'map' | 'catalog' | 'progress' | 'admin' | 'practice' | 'summary';
@@ -10,7 +10,7 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({ activeRoute, onNavigate }) => {
-  const { user, isOwner, signInWithGoogle, signOut } = useAuth();
+  const { user, isOwner, signOut } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const navItems: { id: 'map' | 'catalog' | 'progress' | 'admin'; label: string }[] = [
@@ -37,7 +37,7 @@ export const Header: React.FC<HeaderProps> = ({ activeRoute, onNavigate }) => {
           Vương Quốc Tri Thức
         </button>
 
-        {/* Zone 2: 4 Clean Single-Line Nav Links */}
+        {/* Zone 2: Clean Single-Line Nav Links */}
         <nav
           aria-label="Điều hướng chính"
           className="hidden md:flex items-center gap-8 text-base font-bold text-slate-700"
@@ -66,28 +66,19 @@ export const Header: React.FC<HeaderProps> = ({ activeRoute, onNavigate }) => {
           })}
         </nav>
 
-        {/* Zone 3: 1 Primary Action (Desktop) + Mobile Menu Trigger */}
+        {/* Zone 3: Owner Sign-out (only visible when Owner is authenticated) + Mobile Menu */}
         <div className="flex items-center gap-2 shrink-0">
-          {user ? (
+          {user && isOwner && (
             <button
               type="button"
               onClick={() => void signOut()}
               className="hidden md:inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer border border-slate-300"
-              title={user.displayName || 'Đăng xuất tài khoản'}
+              title={user.displayName || 'Đăng xuất Chủ sở hữu'}
             >
               <LogOut className="w-4 h-4" />
               <span className="max-w-[140px] truncate">
                 {user.displayName?.split(' ').slice(-1)[0] || 'Đăng xuất'}
               </span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void signInWithGoogle()}
-              className="hidden md:inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-bold game-btn-primary whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <LogIn className="w-4 h-4" />
-              <span>Đăng nhập</span>
             </button>
           )}
 
@@ -122,8 +113,8 @@ export const Header: React.FC<HeaderProps> = ({ activeRoute, onNavigate }) => {
               </button>
             );
           })}
-          <div className="pt-2.5 border-t border-slate-200">
-            {user ? (
+          {user && isOwner && (
+            <div className="pt-2.5 border-t border-slate-200">
               <button
                 type="button"
                 onClick={() => {
@@ -133,22 +124,10 @@ export const Header: React.FC<HeaderProps> = ({ activeRoute, onNavigate }) => {
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-slate-100 text-slate-900 text-base font-bold cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
-                <span>Đăng xuất ({user.displayName || 'Học sinh'})</span>
+                <span>Đăng xuất ({user.displayName || 'Chủ sở hữu'})</span>
               </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  void signInWithGoogle();
-                }}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-sky-600 text-white text-base font-bold game-btn-primary cursor-pointer"
-              >
-                <LogIn className="w-4 h-4" />
-                <span>Đăng nhập Google để đồng bộ</span>
-              </button>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       )}
     </header>

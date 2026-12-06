@@ -30,12 +30,17 @@ export function createDefaultAdminCmsState(): AdminCmsState {
   return {
     version: 2,
     subjectOverrides: {},
+    customSubjects: [],
+    deletedSubjectIds: [],
     examOverrides: {},
     customExams: [],
+    deletedExamIds: [],
     topicOverrides: {},
     customTopics: [],
+    deletedTopicIds: [],
     lessonOverrides: {},
     customLessons: [],
+    deletedLessonIds: [],
     questionOverrides: {},
     customQuestions: [],
     deletedQuestionIds: [],
@@ -49,17 +54,29 @@ export function createDefaultAdminCmsState(): AdminCmsState {
 /**
  * Build AdminEffectiveData directly from Cloud Firestore shared collections
  * (merged by unique ID with the built-in 537-question baseline — NO LocalStorage primary DB).
+ * - status === 'published' -> visible in Admin + Student app
+ * - status === 'draft'     -> visible in Admin (marked "Đang ẩn"), hidden from Student app
+ * - status === 'archived'  -> deleted from both Admin list and Student app
  */
 export function buildEffectiveAdminDataFromCloud(
   cloud: AdminCloudCollections,
   appSettings: AppSettingsRecord | null,
 ): { cms: AdminCmsState; data: AdminEffectiveData } {
-  // 1. Subjects merged by ID
+  // 1. Subjects merged by ID (supports custom subjects + hide + delete)
   const subjectMap = new Map<string, SubjectMeta & { enabled: boolean }>();
+  const builtInSubjectIds = new Set(SUBJECTS.map((s) => s.id));
+  const customSubjects: SubjectMeta[] = [];
+  const deletedSubjectIds: string[] = [];
+
   for (const s of SUBJECTS) {
     subjectMap.set(s.id, { ...s, enabled: true });
   }
   for (const cs of cloud.allSubjects) {
+    if (cs.status === 'archived') {
+      subjectMap.delete(cs.id);
+      deletedSubjectIds.push(cs.id);
+      continue;
+    }
     const base = subjectMap.get(cs.id);
     if (base) {
       subjectMap.set(cs.id, {
@@ -71,35 +88,62 @@ export function buildEffectiveAdminDataFromCloud(
         imageUrl: cs.imageUrl || base.imageUrl,
         enabled: cs.status === 'published',
       });
+    } else {
+      const customMeta: SubjectMeta = {
+        id: cs.id,
+        name: cs.name,
+        islandName: cs.islandName || `Đảo ${cs.name}`,
+        tagline: cs.tagline ?? 'Môn học mở rộng',
+        description: cs.description ?? '',
+        imageUrl: cs.imageUrl || SUBJECTS[0].imageUrl,
+        accentHex: '#0284C7',
+        accentBgClass: 'bg-sky-600',
+        accentTextClass: 'text-sky-700',
+        accentBorderClass: 'border-sky-300',
+        accentSoftBgClass: 'bg-sky-50',
+        shadowHex: '#0369A1',
+      };
+      subjectMap.set(cs.id, { ...customMeta, enabled: cs.status === 'published' });
+      if (!builtInSubjectIds.has(cs.id)) {
+        customSubjects.push(customMeta);
+      }
     }
   }
   const subjects = Array.from(subjectMap.values());
 
-  // 2. Exams merged by ID
+  // 2. Exams merged by ID (supports hide + delete)
   const examMap = new Map<string, ExamMeta & { published: boolean }>();
+  const deletedExamIds: string[] = [];
   for (const ex of EXAMS) {
     examMap.set(ex.id, { ...ex, published: true });
   }
   for (const ce of cloud.allExamSets) {
-    examMap.set(ce.id, {
-      id: ce.id,
-      subjectId: ce.subjectId,
-      code: ce.code,
-      title: ce.title,
-      durationMinutes: ce.durationMinutes,
-      description: ce.description ?? '',
-      difficulty: ce.difficulty,
-      published: ce.status === 'published',
-    });
+    if (ce.status === 'archived') {
+      examMap.delete(ce.id);
+      deletedExamIds.push(ce.id);
+    } else {
+      examMap.set(ce.id, {
+        id: ce.id,
+        subjectId: ce.subjectId,
+        code: ce.code,
+        title: ce.title,
+        durationMinutes: ce.durationMinutes,
+        description: ce.description ?? '',
+        difficulty: ce.difficulty,
+        published: ce.status === 'published',
+      });
+    }
   }
   const exams = Array.from(examMap.values());
 
-  // 3. Topics merged by ID
-  const topicMap = new Map<string, TopicMeta>();
-  for (const t of TOPICS) topicMap.set(t.id, t);
+  // 3. Topics merged by ID (supports hide + delete)
+  const topicMap = new Map<string, TopicMeta & { published: boolean }>();
+  const deletedTopicIds: string[] = [];
+  for (const t of TOPICS) topicMap.set(t.id, { ...t, published: true });
   for (const ct of cloud.allTopics) {
     if (ct.status === 'archived') {
       topicMap.delete(ct.id);
+      deletedTopicIds.push(ct.id);
     } else {
       topicMap.set(ct.id, {
         id: ct.id,
@@ -107,17 +151,20 @@ export function buildEffectiveAdminDataFromCloud(
         title: ct.title,
         description: ct.description ?? '',
         order: ct.order,
+        published: ct.status === 'published',
       });
     }
   }
   const topics = Array.from(topicMap.values()).sort((a, b) => a.order - b.order);
 
-  // 4. Lessons merged by ID
-  const lessonMap = new Map<string, LessonMeta>();
-  for (const l of LESSONS) lessonMap.set(l.id, l);
+  // 4. Lessons merged by ID (supports hide + delete)
+  const lessonMap = new Map<string, LessonMeta & { published: boolean }>();
+  const deletedLessonIds: string[] = [];
+  for (const l of LESSONS) lessonMap.set(l.id, { ...l, published: true });
   for (const cl of cloud.allLessons) {
     if (cl.status === 'archived') {
       lessonMap.delete(cl.id);
+      deletedLessonIds.push(cl.id);
     } else {
       lessonMap.set(cl.id, {
         id: cl.id,
@@ -127,15 +174,16 @@ export function buildEffectiveAdminDataFromCloud(
         summary: cl.summary ?? '',
         estimatedMinutes: cl.estimatedMinutes,
         order: cl.order,
+        published: cl.status === 'published',
       });
     }
   }
   const lessons = Array.from(lessonMap.values()).sort((a, b) => a.order - b.order);
 
-  // 5. Questions merged by ID
-  const questionMap = new Map<string, Question>();
+  // 5. Questions merged by ID (supports hide + delete)
+  const questionMap = new Map<string, Question & { published: boolean }>();
   const builtInIds = new Set(ALL_QUESTIONS.map((q) => q.id));
-  for (const q of ALL_QUESTIONS) questionMap.set(q.id, q);
+  for (const q of ALL_QUESTIONS) questionMap.set(q.id, { ...q, published: true });
 
   const customQuestions: Question[] = [];
   const deletedQuestionIds: string[] = [];
@@ -146,7 +194,7 @@ export function buildEffectiveAdminDataFromCloud(
       deletedQuestionIds.push(cq.id);
     } else {
       const hydrated = questionRecordToQuestion(cq);
-      questionMap.set(hydrated.id, hydrated);
+      questionMap.set(hydrated.id, { ...hydrated, published: cq.status === 'published' });
       if (!builtInIds.has(hydrated.id)) {
         customQuestions.push(hydrated);
       }
@@ -207,9 +255,11 @@ export function buildEffectiveAdminDataFromCloud(
   const cms: AdminCmsState = {
     version: 2,
     subjectOverrides: {},
+    customSubjects,
+    deletedSubjectIds,
     examOverrides: {},
     customExams: cloud.allExamSets
-      .filter((e) => !EXAMS.some((base) => base.id === e.id))
+      .filter((e) => e.status !== 'archived' && !EXAMS.some((base) => base.id === e.id))
       .map((ce) => ({
         id: ce.id,
         subjectId: ce.subjectId,
@@ -219,10 +269,31 @@ export function buildEffectiveAdminDataFromCloud(
         description: ce.description ?? '',
         difficulty: ce.difficulty,
       })),
+    deletedExamIds,
     topicOverrides: {},
-    customTopics: [],
+    customTopics: cloud.allTopics
+      .filter((t) => t.status !== 'archived' && !TOPICS.some((base) => base.id === t.id))
+      .map((ct) => ({
+        id: ct.id,
+        subjectId: ct.subjectId,
+        title: ct.title,
+        description: ct.description ?? '',
+        order: ct.order,
+      })),
+    deletedTopicIds,
     lessonOverrides: {},
-    customLessons: [],
+    customLessons: cloud.allLessons
+      .filter((l) => l.status !== 'archived' && !LESSONS.some((base) => base.id === l.id))
+      .map((cl) => ({
+        id: cl.id,
+        subjectId: cl.subjectId,
+        topicId: cl.topicId,
+        title: cl.title,
+        summary: cl.summary ?? '',
+        estimatedMinutes: cl.estimatedMinutes,
+        order: cl.order,
+      })),
+    deletedLessonIds,
     questionOverrides: {},
     customQuestions,
     deletedQuestionIds,

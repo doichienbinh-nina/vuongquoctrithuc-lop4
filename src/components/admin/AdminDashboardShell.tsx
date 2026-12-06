@@ -33,6 +33,7 @@ import {
   gradeStudentEssayAnswerInCloud,
   saveAppSettingsToCloud,
   subscribeAdminCollections,
+  syncHiddenBaselineIdsInCloud,
   upsertExamSetDoc,
   upsertLessonDoc,
   upsertQuestionDoc,
@@ -41,6 +42,7 @@ import {
   upsertTopicDoc,
   writeAdminLogDoc,
 } from '../../firebase/sharedDbService';
+import { HiddenBaselineIds } from '../../firebase/sharedDbTypes';
 import { Question, SavedSession, SubjectId } from '../../types/curriculum';
 import { buildEffectiveAdminDataFromCloud } from '../../admin/adminStore';
 import { AdminCmsState, AdminSectionId } from '../../admin/adminTypes';
@@ -177,7 +179,8 @@ export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({
   );
 
   /**
-   * Persists every CMS edit directly to Cloud Firestore across the 22 shared collections
+   * Persists every CMS edit (Add / Edit / Hide-Show / Delete) directly to Cloud Firestore
+   * across the 22 shared collections, syncs hiddenBaselineIds for cross-device consistency,
    * and writes an audit entry to /adminLogs.
    */
   const handleUpdateCms = (
@@ -193,12 +196,21 @@ export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({
       setCloudWriteMessage(null);
       try {
         const tasks: Promise<unknown>[] = [];
+        const hiddenSyncOps: { kind: keyof HiddenBaselineIds; id: string; hidden: boolean }[] = [];
 
-        // 1. Subject edits -> /subjects/{id}
+        // 1. Subjects: Add, Edit, Hide/Show, Delete
+        const prevCustomSubjIds = new Set((cms.customSubjects ?? []).map((s) => s.id));
+        for (const s of nextCms.customSubjects ?? []) {
+          if (!prevCustomSubjIds.has(s.id)) {
+            tasks.push(upsertSubjectDoc(s, 'published', effectiveData.subjects.length + 1));
+            hiddenSyncOps.push({ kind: 'subjects', id: s.id, hidden: false });
+          }
+        }
         for (const [sId, ov] of Object.entries(nextCms.subjectOverrides)) {
           if (!ov) continue;
           const base = effectiveData.subjects.find((s) => s.id === sId);
           if (base) {
+            const nextEnabled = ov.enabled ?? base.enabled;
             tasks.push(
               upsertSubjectDoc(
                 {
@@ -208,24 +220,35 @@ export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({
                   tagline: ov.tagline ?? base.tagline,
                   description: ov.description ?? base.description,
                 },
-                ov.enabled === false ? 'draft' : 'published',
+                nextEnabled ? 'published' : 'draft',
               ),
             );
+            hiddenSyncOps.push({ kind: 'subjects', id: sId, hidden: !nextEnabled });
+          }
+        }
+        const prevDelSubj = new Set(cms.deletedSubjectIds ?? []);
+        for (const delId of nextCms.deletedSubjectIds ?? []) {
+          if (!prevDelSubj.has(delId)) {
+            const base = effectiveData.subjects.find((s) => s.id === delId);
+            if (base) {
+              tasks.push(upsertSubjectDoc(base, 'archived'));
+              hiddenSyncOps.push({ kind: 'subjects', id: delId, hidden: true });
+            }
           }
         }
 
-        // 2. New custom exams -> /examSets/{id} (published immediately across devices!)
+        // 2. ExamSets: Add, Edit, Hide/Show, Delete
         const prevExamIds = new Set(cms.customExams.map((e) => e.id));
         for (const ex of nextCms.customExams) {
           if (!prevExamIds.has(ex.id)) {
             tasks.push(upsertExamSetDoc(ex, 'published'));
+            hiddenSyncOps.push({ kind: 'exams', id: ex.id, hidden: false });
           }
         }
-
-        // 3. Exam edits / publish toggle -> /examSets/{id}
         for (const [exId, ov] of Object.entries(nextCms.examOverrides)) {
           const base = effectiveData.exams.find((e) => e.id === exId);
           if (base) {
+            const nextPublished = ov.published ?? base.published;
             const qIds = effectiveData.questions
               .filter((q) => q.examIds.includes(exId))
               .map((q) => q.id);
@@ -236,23 +259,36 @@ export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({
                   title: ov.title ?? base.title,
                   durationMinutes: ov.durationMinutes ?? base.durationMinutes,
                 },
-                (ov.published ?? base.published) ? 'published' : 'draft',
+                nextPublished ? 'published' : 'draft',
                 qIds,
               ),
             );
+            hiddenSyncOps.push({ kind: 'exams', id: exId, hidden: !nextPublished });
+          }
+        }
+        const prevDelExam = new Set(cms.deletedExamIds ?? []);
+        for (const delId of nextCms.deletedExamIds ?? []) {
+          if (!prevDelExam.has(delId)) {
+            const base = effectiveData.exams.find((e) => e.id === delId);
+            if (base) {
+              tasks.push(upsertExamSetDoc(base, 'archived'));
+              hiddenSyncOps.push({ kind: 'exams', id: delId, hidden: true });
+            }
           }
         }
 
-        // 4. New or edited topics -> /topics/{id}
+        // 3. Topics: Add, Edit, Hide/Show, Delete
         const prevTopicIds = new Set(cms.customTopics.map((t) => t.id));
         for (const t of nextCms.customTopics) {
           if (!prevTopicIds.has(t.id)) {
             tasks.push(upsertTopicDoc(t, 'published'));
+            hiddenSyncOps.push({ kind: 'topics', id: t.id, hidden: false });
           }
         }
         for (const [tId, ov] of Object.entries(nextCms.topicOverrides)) {
           const base = effectiveData.topics.find((t) => t.id === tId);
           if (base) {
+            const nextPublished = ov.published ?? base.published;
             tasks.push(
               upsertTopicDoc(
                 {
@@ -261,37 +297,62 @@ export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({
                   description: ov.description ?? base.description,
                   order: ov.order ?? base.order,
                 },
-                'published',
+                nextPublished ? 'published' : 'draft',
               ),
             );
+            hiddenSyncOps.push({ kind: 'topics', id: tId, hidden: !nextPublished });
+          }
+        }
+        const prevDelTopic = new Set(cms.deletedTopicIds ?? []);
+        for (const delId of nextCms.deletedTopicIds ?? []) {
+          if (!prevDelTopic.has(delId)) {
+            const base = effectiveData.topics.find((t) => t.id === delId);
+            if (base) {
+              tasks.push(upsertTopicDoc(base, 'archived'));
+              hiddenSyncOps.push({ kind: 'topics', id: delId, hidden: true });
+            }
           }
         }
 
-        // 5. New or edited lessons -> /lessons/{id}
+        // 4. Lessons: Add, Edit, Hide/Show, Delete
         const prevLessonIds = new Set(cms.customLessons.map((l) => l.id));
         for (const l of nextCms.customLessons) {
           if (!prevLessonIds.has(l.id)) {
             tasks.push(upsertLessonDoc(l, 'published'));
+            hiddenSyncOps.push({ kind: 'lessons', id: l.id, hidden: false });
           }
         }
         for (const [lId, ov] of Object.entries(nextCms.lessonOverrides)) {
           const base = effectiveData.lessons.find((l) => l.id === lId);
           if (base) {
+            const nextPublished = ov.published ?? base.published;
             tasks.push(
               upsertLessonDoc(
                 {
                   ...base,
                   title: ov.title ?? base.title,
                   summary: ov.summary ?? base.summary,
+                  topicId: ov.topicId ?? base.topicId,
                   order: ov.order ?? base.order,
                 },
-                'published',
+                nextPublished ? 'published' : 'draft',
               ),
             );
+            hiddenSyncOps.push({ kind: 'lessons', id: lId, hidden: !nextPublished });
+          }
+        }
+        const prevDelLesson = new Set(cms.deletedLessonIds ?? []);
+        for (const delId of nextCms.deletedLessonIds ?? []) {
+          if (!prevDelLesson.has(delId)) {
+            const base = effectiveData.lessons.find((l) => l.id === delId);
+            if (base) {
+              tasks.push(upsertLessonDoc(base, 'archived'));
+              hiddenSyncOps.push({ kind: 'lessons', id: delId, hidden: true });
+            }
           }
         }
 
-        // 6. New custom questions -> /questions/{id} + /questionVersions + /answerKeys + /scoringRubrics
+        // 5. Questions: Add, Edit (including links & options), Hide/Show, Delete
         const prevQIds = new Set(cms.customQuestions.map((q) => q.id));
         for (const q of nextCms.customQuestions) {
           if (!prevQIds.has(q.id)) {
@@ -302,48 +363,51 @@ export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({
                 changeNote: logDetail,
               }),
             );
+            hiddenSyncOps.push({ kind: 'questions', id: q.id, hidden: false });
           }
         }
-
-        // 7. Edited questions -> /questions/{id} + /questionVersions + /answerKeys + /scoringRubrics
         for (const [qId, ov] of Object.entries(nextCms.questionOverrides)) {
           const base = effectiveData.questions.find((q) => q.id === qId);
           if (base) {
+            const nextPublished = ov.published ?? base.published;
+            const { published: _unusedPub, ...restOv } = ov;
+            const { published: _basePub, ...baseQuestion } = base;
             const merged = {
-              ...base,
-              ...ov,
+              ...baseQuestion,
+              ...restOv,
               hints: {
-                ...base.hints,
-                ...(ov.hints ?? {}),
+                ...baseQuestion.hints,
+                ...(restOv.hints ?? {}),
               },
             } as Question;
             tasks.push(
               upsertQuestionDoc(merged, {
-                status: 'published',
+                status: nextPublished ? 'published' : 'draft',
                 recordVersion: true,
                 changeNote: `${logAction}: ${logDetail}`,
               }),
             );
+            hiddenSyncOps.push({ kind: 'questions', id: qId, hidden: !nextPublished });
           }
         }
-
-        // 8. Soft-deleted questions -> /questions/{id} with status='archived'
         const prevDeleted = new Set(cms.deletedQuestionIds);
         for (const delId of nextCms.deletedQuestionIds) {
           if (!prevDeleted.has(delId)) {
             const base = effectiveData.questions.find((q) => q.id === delId);
             if (base) {
+              const { published: _basePub, ...baseQuestion } = base;
               tasks.push(
-                upsertQuestionDoc(base, {
+                upsertQuestionDoc(baseQuestion as Question, {
                   status: 'archived',
                   recordVersion: false,
                 }),
               );
+              hiddenSyncOps.push({ kind: 'questions', id: delId, hidden: true });
             }
           }
         }
 
-        // 9. Moderation queue updates -> /reviewQueue/{questionId}
+        // 6. Moderation queue updates -> /reviewQueue/{questionId}
         for (const [qId, rec] of Object.entries(nextCms.moderationMap)) {
           const prevRec = cms.moderationMap[qId];
           if (
@@ -366,7 +430,7 @@ export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({
           }
         }
 
-        // 10. Manual essay grading -> /studentAnswers/{id}
+        // 7. Manual essay grading -> /studentAnswers/{id}
         for (const [key, grade] of Object.entries(nextCms.essayGrades)) {
           const prevGrade = cms.essayGrades[key];
           if (
@@ -400,7 +464,7 @@ export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({
           }
         }
 
-        // 11. System settings -> /appSettings/global
+        // 8. System settings -> /appSettings/global
         if (
           JSON.stringify(nextCms.systemSettings) !== JSON.stringify(cms.systemSettings)
         ) {
@@ -412,7 +476,12 @@ export const AdminDashboardShell: React.FC<AdminDashboardShellProps> = ({
           );
         }
 
-        // 12. Always append audit record to /adminLogs
+        // 9. Sync hiddenBaselineIds so hidden/deleted baseline items disappear on all devices immediately
+        if (hiddenSyncOps.length > 0) {
+          tasks.push(syncHiddenBaselineIdsInCloud(hiddenSyncOps));
+        }
+
+        // 10. Always append audit record to /adminLogs
         tasks.push(
           writeAdminLogDoc({
             section: logSection,

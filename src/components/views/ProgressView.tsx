@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   Cloud,
   HardDrive,
-  LogIn,
   Play,
   Trash2,
   Eye,
@@ -42,7 +41,7 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
   onDeleteDraft,
   onOpenCatalog,
 }) => {
-  const { user, signInWithGoogle } = useAuth();
+  const { user, isOwner } = useAuth();
   const { subjects: SUBJECTS, getSubjectMetaById: getSubjectMeta } = useSharedCurriculum();
   const [cloudCount, setCloudCount] = useState<number | null>(null);
   const [isRefreshingCloud, setIsRefreshingCloud] = useState(false);
@@ -51,7 +50,7 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
   const completed = sessions.filter((s) => s.status === 'completed');
 
   const refreshCloud = async () => {
-    if (!user) return;
+    if (!user || !isOwner) return;
     setIsRefreshingCloud(true);
     try {
       const list = await fetchCloudSessions();
@@ -64,17 +63,17 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
   };
 
   useEffect(() => {
-    if (user) {
+    if (user && isOwner) {
       void refreshCloud();
     } else {
       setCloudCount(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.uid]);
+  }, [user?.uid, isOwner]);
 
   return (
     <div className="space-y-8">
-      {/* Header & Sync Banner */}
+      {/* Header & Progress Storage Banner */}
       <section className="game-surface rounded-3xl p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
         <div className="space-y-2 max-w-2xl">
           <p className="text-sm font-bold text-sky-800">
@@ -84,29 +83,29 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
             Nhật ký chinh phục tri thức
           </h1>
           <p className="text-base text-slate-700 leading-relaxed">
-            Mọi bài đang làm dở và kết quả hoàn thành được lưu tự động trên thiết bị và đồng bộ bảo mật khi đăng nhập tài khoản Google.
+            Mọi bài đang làm dở và kết quả hoàn thành được lưu tự động ngay trên thiết bị của học sinh mà không cần đăng nhập tài khoản.
           </p>
         </div>
 
         <div className="rounded-2xl border-2 border-slate-200 bg-slate-50 p-5 min-w-[270px] space-y-3">
           <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-            {user ? (
+            {user && isOwner ? (
               <>
                 <Cloud className="w-5 h-5 text-emerald-600" />
-                <span>Đã đồng bộ tài khoản Google</span>
+                <span>Phiên Chủ sở hữu đang đồng bộ</span>
               </>
             ) : (
               <>
-                <HardDrive className="w-5 h-5 text-amber-600" />
-                <span>Đang lưu cục bộ trên trình duyệt</span>
+                <HardDrive className="w-5 h-5 text-sky-600" />
+                <span>Lưu tự động trên thiết bị này</span>
               </>
             )}
           </div>
 
-          {user ? (
+          {user && isOwner ? (
             <div className="space-y-2">
               <p className="text-sm text-slate-700">
-                Tài khoản: <strong className="text-slate-950">{user.displayName}</strong>
+                Chủ sở hữu: <strong className="text-slate-950">{user.displayName}</strong>
                 {cloudCount !== null ? ` · ${cloudCount} bản ghi` : ''}
               </p>
               <button
@@ -120,14 +119,9 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
               </button>
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={() => void signInWithGoogle()}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-bold game-btn-primary cursor-pointer"
-            >
-              <LogIn className="w-4 h-4" />
-              <span>Đăng nhập Google để đồng bộ</span>
-            </button>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Học sinh làm bài trực tiếp không cần đăng nhập. Hệ thống tự động lưu bài dở và điểm số ngay trên trình duyệt này.
+            </p>
           )}
         </div>
       </section>

@@ -4,7 +4,8 @@ export type SubjectId =
   | 'khoa_hoc'
   | 'lich_su_dia_li'
   | 'tieng_anh'
-  | 'cong_nghe';
+  | 'cong_nghe'
+  | (string & {});
 
 export type PracticeMode = 'exam' | 'topic' | 'lesson';
 

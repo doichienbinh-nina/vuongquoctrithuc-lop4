@@ -53,12 +53,15 @@ export interface TopicOverride {
   title?: string;
   description?: string;
   order?: number;
+  published?: boolean;
 }
 
 export interface LessonOverride {
   title?: string;
   summary?: string;
+  topicId?: string;
   order?: number;
+  published?: boolean;
 }
 
 export interface EssayManualGrade {
@@ -92,13 +95,18 @@ export interface AdminSystemSettings {
 export interface AdminCmsState {
   version: number;
   subjectOverrides: Partial<Record<SubjectId, SubjectOverride>>;
+  customSubjects?: SubjectMeta[];
+  deletedSubjectIds?: string[];
   examOverrides: Record<string, ExamOverride>;
   customExams: ExamMeta[];
+  deletedExamIds?: string[];
   topicOverrides: Record<string, TopicOverride>;
   customTopics: TopicMeta[];
+  deletedTopicIds?: string[];
   lessonOverrides: Record<string, LessonOverride>;
   customLessons: LessonMeta[];
-  questionOverrides: Record<string, Partial<Question>>;
+  deletedLessonIds?: string[];
+  questionOverrides: Record<string, Partial<Question> & { published?: boolean }>;
   customQuestions: Question[];
   deletedQuestionIds: string[];
   moderationMap: Record<string, ModerationRecord>;
@@ -107,12 +115,14 @@ export interface AdminCmsState {
   systemSettings: AdminSystemSettings;
 }
 
+export type AdminQuestionItem = Question & { published: boolean };
+
 export interface AdminEffectiveData {
   subjects: (SubjectMeta & { enabled: boolean })[];
   exams: (ExamMeta & { published: boolean })[];
-  topics: TopicMeta[];
-  lessons: LessonMeta[];
-  questions: Question[];
+  topics: (TopicMeta & { published: boolean })[];
+  lessons: (LessonMeta & { published: boolean })[];
+  questions: AdminQuestionItem[];
   moderationMap: Record<string, ModerationRecord>;
 }
 

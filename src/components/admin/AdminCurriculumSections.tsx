@@ -3,18 +3,28 @@ import {
   Plus,
   Search,
   Check,
-  X,
   Save,
   Image as ImageIcon,
   CheckCircle2,
   AlertCircle,
   BookOpen,
   Upload,
+  Eye,
+  EyeOff,
+  Trash2,
+  Link2,
+  Unlink,
+  Pencil,
 } from 'lucide-react';
 import { getQuestionTypeLabel } from '../../data/questionBank';
 import {
+  deleteEssayGradeInCloud,
+  deleteKnowledgeUnitDoc,
+  deleteMediaAssetDoc,
   tryUploadToCloudStorage,
+  upsertKnowledgeUnitDoc,
   upsertMediaAssetDoc,
+  writeAdminLogDoc,
 } from '../../firebase/sharedDbService';
 import {
   LessonMeta,
@@ -83,7 +93,7 @@ function getStudentAnswerText(ans: UserAnswer | undefined): string {
 }
 
 /* ============================================================================
- * 7. QUẢN LÝ BÀI HỌC (Lessons)
+ * 7. QUẢN LÝ BÀI HỌC (Lessons — Thêm / Sửa / Ẩn-Hiện / Xóa)
  * ============================================================================ */
 export const AdminLessonsSection: React.FC<AdminSectionCommonProps> = ({
   data,
@@ -91,12 +101,16 @@ export const AdminLessonsSection: React.FC<AdminSectionCommonProps> = ({
   onUpdateCms,
 }) => {
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'published' | 'hidden'>('all');
   const [search, setSearch] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editSummary, setEditSummary] = useState('');
+  const [editTopicId, setEditTopicId] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
   const [showAdd, setShowAdd] = useState(false);
-  const [newSubj, setNewSubj] = useState<SubjectId>('toan');
+  const [newSubj, setNewSubj] = useState<SubjectId>(data.subjects[0]?.id ?? 'toan');
   const [newTopicId, setNewTopicId] = useState('');
   const [newTitle, setNewTitle] = useState('');
   const [newSummary, setNewSummary] = useState('');
@@ -110,16 +124,17 @@ export const AdminLessonsSection: React.FC<AdminSectionCommonProps> = ({
   const filtered = useMemo(() => {
     return data.lessons.filter((l) => {
       if (subjectFilter !== 'all' && l.subjectId !== subjectFilter) return false;
+      if (statusFilter === 'published' && !l.published) return false;
+      if (statusFilter === 'hidden' && l.published) return false;
       if (query && !l.title.toLowerCase().includes(query)) return false;
       return true;
     });
-  }, [data.lessons, query, subjectFilter]);
+  }, [data.lessons, query, statusFilter, subjectFilter]);
 
   const handleAddLesson = () => {
     if (!newTitle.trim()) return;
     const topicId = newTopicId || topicsForNewSubj[0]?.id || `${newSubj}_topic_1`;
-    const nextOrder =
-      data.lessons.filter((l) => l.topicId === topicId).length + 1;
+    const nextOrder = data.lessons.filter((l) => l.topicId === topicId).length + 1;
     const lesson: LessonMeta = {
       id: `lesson_custom_${newSubj}_${Date.now()}`,
       subjectId: newSubj,
@@ -168,6 +183,15 @@ export const AdminLessonsSection: React.FC<AdminSectionCommonProps> = ({
                 {s.name}
               </option>
             ))}
+          </select>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as 'all' | 'published' | 'hidden')}
+            className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-700"
+          >
+            <option value="all">Tất cả trạng thái</option>
+            <option value="published">Đang hiển thị</option>
+            <option value="hidden">Đang ẩn</option>
           </select>
         </div>
 
@@ -253,6 +277,7 @@ export const AdminLessonsSection: React.FC<AdminSectionCommonProps> = ({
                 <th className="py-3 px-4">Chuyên đề</th>
                 <th className="py-3 px-4">Môn học</th>
                 <th className="py-3 px-4 text-right">Câu hỏi</th>
+                <th className="py-3 px-4">Trạng thái</th>
                 <th className="py-3 px-4 text-right">Thao tác</th>
               </tr>
             </thead>
@@ -260,11 +285,18 @@ export const AdminLessonsSection: React.FC<AdminSectionCommonProps> = ({
               {filtered.map((lesson) => {
                 const subj = data.subjects.find((s) => s.id === lesson.subjectId);
                 const topic = data.topics.find((t) => t.id === lesson.topicId);
+                const sameSubjTopics = data.topics.filter(
+                  (t) => t.subjectId === lesson.subjectId,
+                );
                 const qCount = data.questions.filter((q) => q.lessonId === lesson.id).length;
                 const isEditing = editingId === lesson.id;
+                const isConfirmDelete = confirmDeleteId === lesson.id;
 
                 return (
-                  <tr key={lesson.id} className="hover:bg-slate-50/70">
+                  <tr
+                    key={lesson.id}
+                    className={`hover:bg-slate-50/70 ${!lesson.published ? 'bg-slate-50/60 opacity-75' : ''}`}
+                  >
                     <td className="py-3 px-4">
                       {isEditing ? (
                         <div className="space-y-2">
@@ -291,7 +323,21 @@ export const AdminLessonsSection: React.FC<AdminSectionCommonProps> = ({
                       )}
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-600">
-                      {topic?.title ?? lesson.topicId}
+                      {isEditing ? (
+                        <select
+                          value={editTopicId}
+                          onChange={(e) => setEditTopicId(e.target.value)}
+                          className="w-full max-w-[220px] px-2 py-1.5 rounded border border-slate-300 bg-white text-xs"
+                        >
+                          {sameSubjTopics.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.title}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        topic?.title ?? lesson.topicId
+                      )}
                     </td>
                     <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
                       {subj?.name ?? lesson.subjectId}
@@ -299,9 +345,18 @@ export const AdminLessonsSection: React.FC<AdminSectionCommonProps> = ({
                     <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900 tabular-nums">
                       {qCount}
                     </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <span
+                        className={`text-xs font-semibold ${
+                          lesson.published ? 'text-emerald-700' : 'text-amber-700'
+                        }`}
+                      >
+                        {lesson.published ? 'Đang hiển thị' : 'Đang ẩn'}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
                       {isEditing ? (
-                        <>
+                        <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => {
@@ -311,8 +366,10 @@ export const AdminLessonsSection: React.FC<AdminSectionCommonProps> = ({
                                   lessonOverrides: {
                                     ...prev.lessonOverrides,
                                     [lesson.id]: {
+                                      ...prev.lessonOverrides[lesson.id],
                                       title: editTitle.trim() || lesson.title,
                                       summary: editSummary.trim() || lesson.summary,
+                                      topicId: editTopicId || lesson.topicId,
                                     },
                                   },
                                 }),
@@ -334,19 +391,97 @@ export const AdminLessonsSection: React.FC<AdminSectionCommonProps> = ({
                           >
                             Hủy
                           </button>
-                        </>
+                        </div>
+                      ) : isConfirmDelete ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onUpdateCms(
+                                (prev) => ({
+                                  ...prev,
+                                  customLessons: prev.customLessons.filter(
+                                    (l) => l.id !== lesson.id,
+                                  ),
+                                  deletedLessonIds: Array.from(
+                                    new Set([...(prev.deletedLessonIds ?? []), lesson.id]),
+                                  ),
+                                }),
+                                'Quản lý bài học',
+                                'Xóa bài học',
+                                lesson.title,
+                              );
+                              setConfirmDeleteId(null);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Xác nhận xóa
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer"
+                          >
+                            Hủy
+                          </button>
+                        </div>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingId(lesson.id);
-                            setEditTitle(lesson.title);
-                            setEditSummary(lesson.summary);
-                          }}
-                          className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
-                        >
-                          Chỉnh sửa
-                        </button>
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingId(lesson.id);
+                              setEditTitle(lesson.title);
+                              setEditSummary(lesson.summary);
+                              setEditTopicId(lesson.topicId);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                          >
+                            Sửa
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextPub = !lesson.published;
+                              onUpdateCms(
+                                (prev) => ({
+                                  ...prev,
+                                  lessonOverrides: {
+                                    ...prev.lessonOverrides,
+                                    [lesson.id]: {
+                                      ...prev.lessonOverrides[lesson.id],
+                                      published: nextPub,
+                                    },
+                                  },
+                                }),
+                                'Quản lý bài học',
+                                nextPub ? 'Hiện bài học' : 'Ẩn bài học',
+                                lesson.title,
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                          >
+                            {lesson.published ? (
+                              <>
+                                <EyeOff className="w-3.5 h-3.5" />
+                                <span>Ẩn</span>
+                              </>
+                            ) : (
+                              <>
+                                <Eye className="w-3.5 h-3.5 text-emerald-700" />
+                                <span>Hiện</span>
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(lesson.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 hover:bg-rose-50 text-xs font-semibold text-rose-700 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Xóa</span>
+                          </button>
+                        </div>
                       )}
                     </td>
                   </tr>
@@ -361,24 +496,42 @@ export const AdminLessonsSection: React.FC<AdminSectionCommonProps> = ({
 };
 
 /* ============================================================================
- * 8. QUẢN LÝ CHUYÊN ĐỀ (Topics)
+ * 8. QUẢN LÝ CHUYÊN ĐỀ (Topics — Thêm / Sửa / Ẩn-Hiện / Xóa)
  * ============================================================================ */
 export const AdminTopicsSection: React.FC<AdminSectionCommonProps> = ({
   data,
+  globalSearch,
   onUpdateCms,
 }) => {
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'published' | 'hidden'>('all');
+  const [search, setSearch] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editSummary, setEditSummary] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
   const [showAdd, setShowAdd] = useState(false);
-  const [newSubj, setNewSubj] = useState<SubjectId>('toan');
+  const [newSubj, setNewSubj] = useState<SubjectId>(data.subjects[0]?.id ?? 'toan');
   const [newTitle, setNewTitle] = useState('');
   const [newSummary, setNewSummary] = useState('');
 
-  const filtered = data.topics.filter(
-    (t) => subjectFilter === 'all' || t.subjectId === subjectFilter,
-  );
+  const query = (search || globalSearch).trim().toLowerCase();
+  const filtered = useMemo(() => {
+    return data.topics.filter((t) => {
+      if (subjectFilter !== 'all' && t.subjectId !== subjectFilter) return false;
+      if (statusFilter === 'published' && !t.published) return false;
+      if (statusFilter === 'hidden' && t.published) return false;
+      if (
+        query &&
+        !t.title.toLowerCase().includes(query) &&
+        !t.description.toLowerCase().includes(query)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [data.topics, query, statusFilter, subjectFilter]);
 
   const handleAddTopic = () => {
     if (!newTitle.trim()) return;
@@ -406,18 +559,39 @@ export const AdminTopicsSection: React.FC<AdminSectionCommonProps> = ({
   return (
     <div className="space-y-4">
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-        <select
-          value={subjectFilter}
-          onChange={(e) => setSubjectFilter(e.target.value)}
-          className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-700"
-        >
-          <option value="all">Tất cả môn học ({data.topics.length} chuyên đề)</option>
-          {data.subjects.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
-          ))}
-        </select>
+        <div className="flex flex-wrap items-center gap-3 flex-1">
+          <div className="relative flex-1 min-w-[180px] max-w-xs">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Tìm tên chuyên đề..."
+              className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-sm"
+            />
+          </div>
+          <select
+            value={subjectFilter}
+            onChange={(e) => setSubjectFilter(e.target.value)}
+            className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-700"
+          >
+            <option value="all">Tất cả môn học ({data.topics.length} chuyên đề)</option>
+            {data.subjects.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as 'all' | 'published' | 'hidden')}
+            className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-700"
+          >
+            <option value="all">Tất cả trạng thái</option>
+            <option value="published">Đang hiển thị</option>
+            <option value="hidden">Đang ẩn</option>
+          </select>
+        </div>
 
         <button
           type="button"
@@ -487,6 +661,7 @@ export const AdminTopicsSection: React.FC<AdminSectionCommonProps> = ({
                 <th className="py-3 px-4">Môn học</th>
                 <th className="py-3 px-4 text-right">Số bài học</th>
                 <th className="py-3 px-4 text-right">Số câu hỏi</th>
+                <th className="py-3 px-4">Trạng thái</th>
                 <th className="py-3 px-4 text-right">Thao tác</th>
               </tr>
             </thead>
@@ -496,9 +671,13 @@ export const AdminTopicsSection: React.FC<AdminSectionCommonProps> = ({
                 const lCount = data.lessons.filter((l) => l.topicId === t.id).length;
                 const qCount = data.questions.filter((q) => q.topicId === t.id).length;
                 const isEditing = editingId === t.id;
+                const isConfirmDelete = confirmDeleteId === t.id;
 
                 return (
-                  <tr key={t.id} className="hover:bg-slate-50/70">
+                  <tr
+                    key={t.id}
+                    className={`hover:bg-slate-50/70 ${!t.published ? 'bg-slate-50/60 opacity-75' : ''}`}
+                  >
                     <td className="py-3 px-4">
                       {isEditing ? (
                         <div className="space-y-2">
@@ -529,9 +708,18 @@ export const AdminTopicsSection: React.FC<AdminSectionCommonProps> = ({
                     <td className="py-3 px-4 text-right font-mono font-semibold text-sky-700 tabular-nums">
                       {qCount}
                     </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <span
+                        className={`text-xs font-semibold ${
+                          t.published ? 'text-emerald-700' : 'text-amber-700'
+                        }`}
+                      >
+                        {t.published ? 'Đang hiển thị' : 'Đang ẩn'}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
                       {isEditing ? (
-                        <>
+                        <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => {
@@ -541,6 +729,7 @@ export const AdminTopicsSection: React.FC<AdminSectionCommonProps> = ({
                                   topicOverrides: {
                                     ...prev.topicOverrides,
                                     [t.id]: {
+                                      ...prev.topicOverrides[t.id],
                                       title: editTitle.trim() || t.title,
                                       description: editSummary.trim() || t.description,
                                     },
@@ -563,19 +752,94 @@ export const AdminTopicsSection: React.FC<AdminSectionCommonProps> = ({
                           >
                             Hủy
                           </button>
-                        </>
+                        </div>
+                      ) : isConfirmDelete ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onUpdateCms(
+                                (prev) => ({
+                                  ...prev,
+                                  customTopics: prev.customTopics.filter((x) => x.id !== t.id),
+                                  deletedTopicIds: Array.from(
+                                    new Set([...(prev.deletedTopicIds ?? []), t.id]),
+                                  ),
+                                }),
+                                'Quản lý chuyên đề',
+                                'Xóa chuyên đề',
+                                t.title,
+                              );
+                              setConfirmDeleteId(null);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Xác nhận xóa
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer"
+                          >
+                            Hủy
+                          </button>
+                        </div>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingId(t.id);
-                            setEditTitle(t.title);
-                            setEditSummary(t.description);
-                          }}
-                          className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
-                        >
-                          Chỉnh sửa
-                        </button>
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingId(t.id);
+                              setEditTitle(t.title);
+                              setEditSummary(t.description);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                          >
+                            Sửa
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextPub = !t.published;
+                              onUpdateCms(
+                                (prev) => ({
+                                  ...prev,
+                                  topicOverrides: {
+                                    ...prev.topicOverrides,
+                                    [t.id]: {
+                                      ...prev.topicOverrides[t.id],
+                                      published: nextPub,
+                                    },
+                                  },
+                                }),
+                                'Quản lý chuyên đề',
+                                nextPub ? 'Hiện chuyên đề' : 'Ẩn chuyên đề',
+                                t.title,
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                          >
+                            {t.published ? (
+                              <>
+                                <EyeOff className="w-3.5 h-3.5" />
+                                <span>Ẩn</span>
+                              </>
+                            ) : (
+                              <>
+                                <Eye className="w-3.5 h-3.5 text-emerald-700" />
+                                <span>Hiện</span>
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(t.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 hover:bg-rose-50 text-xs font-semibold text-rose-700 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Xóa</span>
+                          </button>
+                        </div>
                       )}
                     </td>
                   </tr>
@@ -590,33 +854,182 @@ export const AdminTopicsSection: React.FC<AdminSectionCommonProps> = ({
 };
 
 /* ============================================================================
- * 9. BẢN ĐỒ KIẾN THỨC (Knowledge Map)
+ * 9. BẢN ĐỒ KIẾN THỨC (Knowledge Map — Thêm / Sửa / Ẩn-Hiện / Xóa)
  * ============================================================================ */
 export const AdminKnowledgeMapSection: React.FC<AdminSectionCommonProps> = ({
   data,
+  adminCloud,
   onSelectSection,
+  onUpdateCms,
 }) => {
-  const [activeSubj, setActiveSubj] = useState<SubjectId>('toan');
-  const topics = data.topics.filter((t) => t.subjectId === activeSubj);
+  const [activeSubj, setActiveSubj] = useState<SubjectId>(data.subjects[0]?.id ?? 'toan');
+  const [showAddUnit, setShowAddUnit] = useState(false);
+  const [unitTopicId, setUnitTopicId] = useState('');
+  const [unitLessonId, setUnitLessonId] = useState('');
+  const [unitTitle, setUnitTitle] = useState('');
+  const [unitDesc, setUnitDesc] = useState('');
+  const [editingUnitId, setEditingUnitId] = useState<string | null>(null);
+  const [editUnitTitle, setEditUnitTitle] = useState('');
+  const [editUnitDesc, setEditUnitDesc] = useState('');
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const topics = useMemo(
+    () => data.topics.filter((t) => t.subjectId === activeSubj),
+    [activeSubj, data.topics],
+  );
+  const resolvedUnitTopicId = unitTopicId || topics[0]?.id || '';
+  const lessonsForUnitTopic = useMemo(
+    () => data.lessons.filter((l) => l.topicId === resolvedUnitTopicId),
+    [data.lessons, resolvedUnitTopicId],
+  );
+  const resolvedUnitLessonId = unitLessonId || lessonsForUnitTopic[0]?.id || '';
+
+  const knowledgeUnitsForSubj = useMemo(
+    () =>
+      adminCloud.allKnowledgeUnits.filter(
+        (ku) => ku.subjectId === activeSubj && ku.status !== 'archived',
+      ),
+    [activeSubj, adminCloud.allKnowledgeUnits],
+  );
+
+  const handleAddUnit = async () => {
+    if (!unitTitle.trim() || !resolvedUnitTopicId || !resolvedUnitLessonId) return;
+    const id = `ku_${activeSubj}_${Date.now()}`;
+    await upsertKnowledgeUnitDoc({
+      id,
+      subjectId: activeSubj,
+      topicId: resolvedUnitTopicId,
+      lessonId: resolvedUnitLessonId,
+      title: unitTitle.trim(),
+      description: unitDesc.trim() || undefined,
+      order: knowledgeUnitsForSubj.length + 1,
+      status: 'published',
+    });
+    await writeAdminLogDoc({
+      section: 'Bản đồ kiến thức',
+      action: 'Thêm đơn vị kiến thức',
+      targetCollection: 'knowledgeUnits',
+      targetId: id,
+      detail: unitTitle.trim(),
+    });
+    setUnitTitle('');
+    setUnitDesc('');
+    setShowAddUnit(false);
+    setNotice('Đã thêm đơn vị kiến thức mới lên Cloud Firestore.');
+  };
 
   return (
     <div className="space-y-5">
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center gap-2">
-        {data.subjects.map((s) => (
-          <button
-            key={s.id}
-            type="button"
-            onClick={() => setActiveSubj(s.id)}
-            className={`px-3.5 py-2 rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
-              activeSubj === s.id
-                ? 'bg-slate-900 text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-            }`}
-          >
-            {s.name}
-          </button>
-        ))}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {data.subjects.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => {
+                setActiveSubj(s.id);
+                setUnitTopicId('');
+                setUnitLessonId('');
+              }}
+              className={`px-3.5 py-2 rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
+                activeSubj === s.id
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              {s.name}
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowAddUnit((v) => !v)}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          <span>Thêm đơn vị kiến thức</span>
+        </button>
       </div>
+
+      {notice && (
+        <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs font-semibold text-emerald-800 flex items-center justify-between">
+          <span>{notice}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="text-emerald-700 hover:underline cursor-pointer"
+          >
+            Đóng
+          </button>
+        </div>
+      )}
+
+      {showAddUnit && (
+        <div className="bg-white border border-sky-300 rounded-xl p-5 space-y-3">
+          <h3 className="font-display text-sm font-bold text-slate-900">
+            Tạo đơn vị kiến thức gắn theo Chuyên đề & Bài học
+          </h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <select
+              value={resolvedUnitTopicId}
+              onChange={(e) => {
+                setUnitTopicId(e.target.value);
+                setUnitLessonId('');
+              }}
+              className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm"
+            >
+              {topics.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.title}
+                </option>
+              ))}
+            </select>
+            <select
+              value={resolvedUnitLessonId}
+              onChange={(e) => setUnitLessonId(e.target.value)}
+              className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm"
+            >
+              {lessonsForUnitTopic.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.title}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              value={unitTitle}
+              onChange={(e) => setUnitTitle(e.target.value)}
+              placeholder="Tên đơn vị kiến thức (ví dụ: Đọc viết số có sáu chữ số)"
+              className="px-3 py-2 rounded-lg border border-slate-300 text-sm md:col-span-2"
+            />
+            <input
+              type="text"
+              value={unitDesc}
+              onChange={(e) => setUnitDesc(e.target.value)}
+              placeholder="Mô tả mục tiêu kiến thức / kỹ năng cần đạt (tùy chọn)"
+              className="px-3 py-2 rounded-lg border border-slate-300 text-sm md:col-span-2"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAddUnit(false)}
+              className="px-3.5 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer"
+            >
+              Hủy
+            </button>
+            <button
+              type="button"
+              disabled={!unitTitle.trim() || !resolvedUnitLessonId}
+              onClick={() => void handleAddUnit()}
+              className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
+            >
+              Lưu đơn vị kiến thức
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="space-y-4">
         {topics.map((topic) => {
@@ -626,32 +1039,76 @@ export const AdminKnowledgeMapSection: React.FC<AdminSectionCommonProps> = ({
           return (
             <div
               key={topic.id}
-              className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+              className={`bg-white border border-slate-200 rounded-xl p-5 space-y-4 ${
+                !topic.published ? 'opacity-75 bg-slate-50/70' : ''
+              }`}
             >
-              <div className="flex flex-wrap items-baseline justify-between gap-2 pb-3 border-b border-slate-100">
+              <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-slate-100">
                 <div>
-                  <h3 className="font-display text-base font-bold text-slate-900">
-                    {topic.title}
-                  </h3>
+                  <div className="flex items-center gap-2">
+                    <h3 className="font-display text-base font-bold text-slate-900">
+                      {topic.title}
+                    </h3>
+                    {!topic.published && (
+                      <span className="text-[11px] font-semibold text-amber-700">(Đang ẩn)</span>
+                    )}
+                  </div>
                   <p className="text-xs text-slate-500 mt-0.5">{topic.description}</p>
                 </div>
-                <span className="font-mono text-xs font-semibold text-sky-700 tabular-nums">
-                  {lessons.length} bài học · {topicQs} câu hỏi
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-xs font-semibold text-sky-700 tabular-nums">
+                    {lessons.length} bài học · {topicQs} câu hỏi
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextPub = !topic.published;
+                      onUpdateCms(
+                        (prev) => ({
+                          ...prev,
+                          topicOverrides: {
+                            ...prev.topicOverrides,
+                            [topic.id]: {
+                              ...prev.topicOverrides[topic.id],
+                              published: nextPub,
+                            },
+                          },
+                        }),
+                        'Bản đồ kiến thức',
+                        nextPub ? 'Hiện chuyên đề' : 'Ẩn chuyên đề',
+                        topic.title,
+                      );
+                    }}
+                    className="px-2 py-1 rounded border border-slate-300 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    {topic.published ? 'Ẩn' : 'Hiện'}
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                 {lessons.map((lesson) => {
                   const lQs = data.questions.filter((q) => q.lessonId === lesson.id);
+                  const lessonUnits = knowledgeUnitsForSubj.filter(
+                    (ku) => ku.lessonId === lesson.id,
+                  );
                   const coveragePct = Math.min(100, Math.round((lQs.length / 10) * 100));
+
                   return (
                     <div
                       key={lesson.id}
-                      className="rounded-lg border border-slate-200 bg-slate-50/50 p-3.5 space-y-2"
+                      className={`rounded-lg border border-slate-200 bg-slate-50/50 p-3.5 space-y-2.5 ${
+                        !lesson.published ? 'opacity-70' : ''
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <p className="text-sm font-semibold text-slate-900 leading-snug">
                           {lesson.title}
+                          {!lesson.published && (
+                            <span className="ml-1.5 text-[11px] font-normal text-amber-700">
+                              (Đang ẩn)
+                            </span>
+                          )}
                         </p>
                         <span
                           className={`font-mono text-xs font-bold tabular-nums shrink-0 ${
@@ -661,6 +1118,7 @@ export const AdminKnowledgeMapSection: React.FC<AdminSectionCommonProps> = ({
                           {lQs.length} câu
                         </span>
                       </div>
+
                       <div className="h-1.5 rounded-full bg-slate-200 overflow-hidden">
                         <div
                           className={`h-full rounded-full ${
@@ -669,9 +1127,171 @@ export const AdminKnowledgeMapSection: React.FC<AdminSectionCommonProps> = ({
                           style={{ width: `${Math.max(4, coveragePct)}%` }}
                         />
                       </div>
-                      <div className="flex items-center justify-between text-xs text-slate-500">
-                        <span>{lQs.length === 0 ? 'Cần bổ sung câu hỏi' : 'Đã phủ kiến thức'}</span>
-                        {lQs[0] && (
+
+                      {lessonUnits.length > 0 && (
+                        <div className="space-y-1.5 pt-1 border-t border-slate-200/80">
+                          {lessonUnits.map((ku) => {
+                            const isEditKu = editingUnitId === ku.id;
+                            return (
+                              <div
+                                key={ku.id}
+                                className="rounded bg-white border border-slate-200 px-2.5 py-1.5 text-xs space-y-1"
+                              >
+                                {isEditKu ? (
+                                  <div className="space-y-1.5">
+                                    <input
+                                      type="text"
+                                      value={editUnitTitle}
+                                      onChange={(e) => setEditUnitTitle(e.target.value)}
+                                      className="w-full px-2 py-1 rounded border border-slate-300 text-xs"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={editUnitDesc}
+                                      onChange={(e) => setEditUnitDesc(e.target.value)}
+                                      placeholder="Mô tả..."
+                                      className="w-full px-2 py-1 rounded border border-slate-300 text-[11px]"
+                                    />
+                                    <div className="flex justify-end gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingUnitId(null)}
+                                        className="px-2 py-0.5 rounded border border-slate-300 text-[11px] cursor-pointer"
+                                      >
+                                        Hủy
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          void (async () => {
+                                            await upsertKnowledgeUnitDoc({
+                                              id: ku.id,
+                                              subjectId: ku.subjectId,
+                                              topicId: ku.topicId,
+                                              lessonId: ku.lessonId,
+                                              title: editUnitTitle.trim() || ku.title,
+                                              description: editUnitDesc.trim() || undefined,
+                                              order: ku.order,
+                                              status: ku.status,
+                                            });
+                                            setEditingUnitId(null);
+                                          })();
+                                        }}
+                                        className="px-2 py-0.5 rounded bg-slate-900 text-white text-[11px] font-semibold cursor-pointer"
+                                      >
+                                        Lưu
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <p
+                                        className={`font-semibold ${
+                                          ku.status === 'draft'
+                                            ? 'text-slate-400 line-through'
+                                            : 'text-slate-800'
+                                        }`}
+                                      >
+                                        {ku.title}
+                                      </p>
+                                      {ku.description && (
+                                        <p className="text-[11px] text-slate-500">
+                                          {ku.description}
+                                        </p>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        title="Sửa đơn vị kiến thức"
+                                        onClick={() => {
+                                          setEditingUnitId(ku.id);
+                                          setEditUnitTitle(ku.title);
+                                          setEditUnitDesc(ku.description ?? '');
+                                        }}
+                                        className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
+                                      >
+                                        <Pencil className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        title={ku.status === 'published' ? 'Ẩn' : 'Hiện'}
+                                        onClick={() => {
+                                          void upsertKnowledgeUnitDoc({
+                                            id: ku.id,
+                                            subjectId: ku.subjectId,
+                                            topicId: ku.topicId,
+                                            lessonId: ku.lessonId,
+                                            title: ku.title,
+                                            description: ku.description,
+                                            order: ku.order,
+                                            status:
+                                              ku.status === 'published' ? 'draft' : 'published',
+                                          });
+                                        }}
+                                        className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
+                                      >
+                                        {ku.status === 'published' ? (
+                                          <EyeOff className="w-3 h-3" />
+                                        ) : (
+                                          <Eye className="w-3 h-3 text-emerald-700" />
+                                        )}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        title="Xóa đơn vị kiến thức"
+                                        onClick={() => {
+                                          void (async () => {
+                                            await deleteKnowledgeUnitDoc(ku.id);
+                                            await writeAdminLogDoc({
+                                              section: 'Bản đồ kiến thức',
+                                              action: 'Xóa đơn vị kiến thức',
+                                              targetCollection: 'knowledgeUnits',
+                                              targetId: ku.id,
+                                              detail: ku.title,
+                                            });
+                                          })();
+                                        }}
+                                        className="p-1 text-rose-500 hover:text-rose-700 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2 text-xs text-slate-500 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextPub = !lesson.published;
+                            onUpdateCms(
+                              (prev) => ({
+                                ...prev,
+                                lessonOverrides: {
+                                  ...prev.lessonOverrides,
+                                  [lesson.id]: {
+                                    ...prev.lessonOverrides[lesson.id],
+                                    published: nextPub,
+                                  },
+                                },
+                              }),
+                              'Bản đồ kiến thức',
+                              nextPub ? 'Hiện bài học' : 'Ẩn bài học',
+                              lesson.title,
+                            );
+                          }}
+                          className="text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
+                        >
+                          {lesson.published ? 'Ẩn bài' : 'Hiện bài'}
+                        </button>
+                        {lQs[0] ? (
                           <button
                             type="button"
                             onClick={() => onSelectSection('questions', lQs[0].id)}
@@ -679,6 +1299,8 @@ export const AdminKnowledgeMapSection: React.FC<AdminSectionCommonProps> = ({
                           >
                             Xem câu hỏi
                           </button>
+                        ) : (
+                          <span className="text-rose-600">Chưa có câu hỏi</span>
                         )}
                       </div>
                     </div>
@@ -694,7 +1316,7 @@ export const AdminKnowledgeMapSection: React.FC<AdminSectionCommonProps> = ({
 };
 
 /* ============================================================================
- * 10. QUẢN LÝ ĐÁP ÁN VÀ LỜI GIẢI (Answers & 3-Step Solutions)
+ * 10. QUẢN LÝ ĐÁP ÁN VÀ LỜI GIẢI (Sửa đáp án + Lời giải 3 bước + Ẩn/Xóa)
  * ============================================================================ */
 export const AdminAnswersSolutionsSection: React.FC<AdminSectionCommonProps> = ({
   data,
@@ -702,24 +1324,34 @@ export const AdminAnswersSolutionsSection: React.FC<AdminSectionCommonProps> = (
   onUpdateCms,
 }) => {
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'published' | 'hidden'>('all');
   const [search, setSearch] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [step1, setStep1] = useState('');
   const [step2, setStep2] = useState('');
   const [step3, setStep3] = useState('');
+  const [editCorrectOptId, setEditCorrectOptId] = useState('');
+  const [editModelAnswer, setEditModelAnswer] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const query = (search || globalSearch).trim().toLowerCase();
   const rows = useMemo(() => {
     return data.questions
       .filter((q) => {
         if (subjectFilter !== 'all' && q.subjectId !== subjectFilter) return false;
-        if (query && !q.prompt.toLowerCase().includes(query) && !q.hints.step3.toLowerCase().includes(query)) {
+        if (statusFilter === 'published' && !q.published) return false;
+        if (statusFilter === 'hidden' && q.published) return false;
+        if (
+          query &&
+          !q.prompt.toLowerCase().includes(query) &&
+          !q.hints.step3.toLowerCase().includes(query)
+        ) {
           return false;
         }
         return true;
       })
-      .slice(0, 30);
-  }, [data.questions, query, subjectFilter]);
+      .slice(0, 40);
+  }, [data.questions, query, statusFilter, subjectFilter]);
 
   return (
     <div className="space-y-4">
@@ -746,17 +1378,34 @@ export const AdminAnswersSolutionsSection: React.FC<AdminSectionCommonProps> = (
             </option>
           ))}
         </select>
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as 'all' | 'published' | 'hidden')}
+          className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-700"
+        >
+          <option value="all">Tất cả trạng thái</option>
+          <option value="published">Đang hiển thị</option>
+          <option value="hidden">Đang ẩn</option>
+        </select>
       </div>
 
       <div className="space-y-3">
         {rows.map((q) => {
           const isEditing = editingId === q.id;
+          const isConfirmDel = confirmDeleteId === q.id;
+
           return (
-            <div key={q.id} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+            <div
+              key={q.id}
+              className={`bg-white border border-slate-200 rounded-xl p-5 space-y-3 ${
+                !q.published ? 'bg-slate-50/70 opacity-75' : ''
+              }`}
+            >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-1 max-w-3xl">
                   <p className="font-mono text-xs text-slate-400">
-                    {q.id} · {getQuestionTypeLabel(q.type)}
+                    {q.id} · {getQuestionTypeLabel(q.type)}{' '}
+                    {!q.published && <span className="text-amber-700 font-sans font-semibold">· Đang ẩn</span>}
                   </p>
                   <p className="text-sm font-semibold text-slate-900">{q.prompt}</p>
                   <p className="text-xs text-emerald-800 font-medium">
@@ -764,29 +1413,134 @@ export const AdminAnswersSolutionsSection: React.FC<AdminSectionCommonProps> = (
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isEditing) {
-                      setEditingId(null);
-                    } else {
-                      setEditingId(q.id);
-                      setStep1(q.hints.step1);
-                      setStep2(q.hints.step2);
-                      setStep3(q.hints.step3);
-                    }
-                  }}
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0 cursor-pointer"
-                >
-                  {isEditing ? 'Đóng' : 'Sửa lời giải 3 bước'}
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isEditing) {
+                        setEditingId(null);
+                      } else {
+                        setEditingId(q.id);
+                        setStep1(q.hints.step1);
+                        setStep2(q.hints.step2);
+                        setStep3(q.hints.step3);
+                        setEditCorrectOptId(q.type === 'multiple_choice' ? q.correctOptionId : '');
+                        setEditModelAnswer(q.type === 'essay' ? q.modelAnswer : '');
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                  >
+                    {isEditing ? 'Đóng' : 'Sửa đáp án & lời giải'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextPub = !q.published;
+                      onUpdateCms(
+                        (prev) => ({
+                          ...prev,
+                          questionOverrides: {
+                            ...prev.questionOverrides,
+                            [q.id]: {
+                              ...prev.questionOverrides[q.id],
+                              published: nextPub,
+                            },
+                          },
+                        }),
+                        'Đáp án và lời giải',
+                        nextPub ? 'Hiện câu hỏi' : 'Ẩn câu hỏi',
+                        q.id,
+                      );
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                  >
+                    {q.published ? 'Ẩn' : 'Hiện'}
+                  </button>
+
+                  {isConfirmDel ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onUpdateCms(
+                            (prev) => ({
+                              ...prev,
+                              customQuestions: prev.customQuestions.filter((x) => x.id !== q.id),
+                              deletedQuestionIds: Array.from(
+                                new Set([...prev.deletedQuestionIds, q.id]),
+                              ),
+                            }),
+                            'Đáp án và lời giải',
+                            'Xóa câu hỏi',
+                            q.id,
+                          );
+                          setConfirmDeleteId(null);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Xác nhận xóa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-2 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer"
+                      >
+                        Hủy
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(q.id)}
+                      className="px-2.5 py-1.5 rounded-lg border border-rose-200 hover:bg-rose-50 text-xs font-semibold text-rose-700 cursor-pointer"
+                    >
+                      Xóa
+                    </button>
+                  )}
+                </div>
               </div>
 
               {isEditing ? (
                 <div className="pt-3 border-t border-slate-100 space-y-3">
+                  {q.type === 'multiple_choice' && (
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold text-slate-700">
+                        Chọn đáp án đúng (Trắc nghiệm)
+                      </span>
+                      <select
+                        value={editCorrectOptId}
+                        onChange={(e) => setEditCorrectOptId(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs"
+                      >
+                        {q.options.map((opt, idx) => (
+                          <option key={opt.id} value={opt.id}>
+                            {String.fromCharCode(65 + idx)}. {opt.text}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+
+                  {q.type === 'essay' && (
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold text-slate-700">
+                        Đáp án mẫu / Gợi ý chấm tự luận
+                      </span>
+                      <textarea
+                        rows={2}
+                        value={editModelAnswer}
+                        onChange={(e) => setEditModelAnswer(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
+                      />
+                    </label>
+                  )}
+
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                     <label className="block space-y-1">
-                      <span className="text-xs font-semibold text-slate-700">Bước 1: Định hướng</span>
+                      <span className="text-xs font-semibold text-slate-700">
+                        Bước 1: Định hướng
+                      </span>
                       <textarea
                         rows={3}
                         value={step1}
@@ -795,7 +1549,9 @@ export const AdminAnswersSolutionsSection: React.FC<AdminSectionCommonProps> = (
                       />
                     </label>
                     <label className="block space-y-1">
-                      <span className="text-xs font-semibold text-slate-700">Bước 2: Phương pháp</span>
+                      <span className="text-xs font-semibold text-slate-700">
+                        Bước 2: Phương pháp
+                      </span>
                       <textarea
                         rows={3}
                         value={step2}
@@ -804,7 +1560,9 @@ export const AdminAnswersSolutionsSection: React.FC<AdminSectionCommonProps> = (
                       />
                     </label>
                     <label className="block space-y-1">
-                      <span className="text-xs font-semibold text-slate-700">Bước 3: Lời giải chi tiết</span>
+                      <span className="text-xs font-semibold text-slate-700">
+                        Bước 3: Lời giải chi tiết
+                      </span>
                       <textarea
                         rows={3}
                         value={step3}
@@ -831,6 +1589,12 @@ export const AdminAnswersSolutionsSection: React.FC<AdminSectionCommonProps> = (
                               ...prev.questionOverrides,
                               [q.id]: {
                                 ...prev.questionOverrides[q.id],
+                                ...(q.type === 'multiple_choice' && editCorrectOptId
+                                  ? { correctOptionId: editCorrectOptId }
+                                  : {}),
+                                ...(q.type === 'essay' && editModelAnswer.trim()
+                                  ? { modelAnswer: editModelAnswer.trim() }
+                                  : {}),
                                 hints: {
                                   step1: step1.trim() || q.hints.step1,
                                   step2: step2.trim() || q.hints.step2,
@@ -840,7 +1604,7 @@ export const AdminAnswersSolutionsSection: React.FC<AdminSectionCommonProps> = (
                             },
                           }),
                           'Đáp án và lời giải',
-                          'Cập nhật lời giải 3 bước',
+                          'Cập nhật đáp án và lời giải 3 bước',
                           q.id,
                         );
                         setEditingId(null);
@@ -848,7 +1612,7 @@ export const AdminAnswersSolutionsSection: React.FC<AdminSectionCommonProps> = (
                       className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold cursor-pointer"
                     >
                       <Save className="w-3.5 h-3.5" />
-                      <span>Lưu lời giải</span>
+                      <span>Lưu thay đổi</span>
                     </button>
                   </div>
                 </div>
@@ -874,38 +1638,79 @@ export const AdminAnswersSolutionsSection: React.FC<AdminSectionCommonProps> = (
 };
 
 /* ============================================================================
- * 11. QUẢN LÝ THANG ĐIỂM (Scoring Scales)
+ * 11. QUẢN LÝ THANG ĐIỂM (Scoring Scales + Liên kết bộ đề + Ẩn/Xóa)
  * ============================================================================ */
 export const AdminScoringSection: React.FC<AdminSectionCommonProps> = ({
   data,
   onUpdateCms,
 }) => {
-  const [selectedExamId, setSelectedExamId] = useState<string>(data.exams[0]?.id ?? '');
+  const UNASSIGNED_KEY = '__unassigned__';
+  const [selectedExamId, setSelectedExamId] = useState<string>(data.exams[0]?.id ?? UNASSIGNED_KEY);
   const [pointDrafts, setPointDrafts] = useState<Record<string, string>>({});
+  const [attachQId, setAttachQId] = useState('');
 
-  const selectedExam = data.exams.find((e) => e.id === selectedExamId) ?? data.exams[0];
-  const examQuestions = useMemo(
-    () =>
-      selectedExam
-        ? data.questions.filter((q) => q.examIds.includes(selectedExam.id))
-        : [],
-    [data.questions, selectedExam],
+  const isUnassignedMode = selectedExamId === UNASSIGNED_KEY;
+  const selectedExam = isUnassignedMode
+    ? null
+    : data.exams.find((e) => e.id === selectedExamId) ?? data.exams[0] ?? null;
+
+  const unassignedQuestions = useMemo(
+    () => data.questions.filter((q) => q.examIds.length === 0),
+    [data.questions],
   );
+
+  const activeQuestions = useMemo(() => {
+    if (isUnassignedMode) return unassignedQuestions;
+    return selectedExam
+      ? data.questions.filter((q) => q.examIds.includes(selectedExam.id))
+      : [];
+  }, [data.questions, isUnassignedMode, selectedExam, unassignedQuestions]);
+
+  const attachableQuestions = useMemo(() => {
+    if (!selectedExam) return [];
+    return data.questions.filter(
+      (q) => q.subjectId === selectedExam.subjectId && !q.examIds.includes(selectedExam.id),
+    );
+  }, [data.questions, selectedExam]);
+
   const currentTotal =
-    Math.round(examQuestions.reduce((sum, q) => sum + q.points, 0) * 100) / 100;
+    Math.round(activeQuestions.reduce((sum, q) => sum + q.points, 0) * 100) / 100;
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
       <div className="xl:col-span-5 bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700">
-          Rà soát tổng điểm {data.exams.length} bộ đề
+          Rà soát tổng điểm {data.exams.length} bộ đề & câu hỏi độc lập
         </div>
-        <div className="max-h-[540px] overflow-y-auto divide-y divide-slate-100">
+        <div className="max-h-[560px] overflow-y-auto divide-y divide-slate-100">
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedExamId(UNASSIGNED_KEY);
+              setPointDrafts({});
+            }}
+            className={`w-full text-left px-4 py-3 flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+              isUnassignedMode ? 'bg-sky-50' : 'hover:bg-slate-50'
+            }`}
+          >
+            <div>
+              <p className="text-sm font-semibold text-slate-900">
+                Câu hỏi độc lập (chưa gắn bộ đề)
+              </p>
+              <p className="text-xs text-slate-500">
+                {unassignedQuestions.length} câu hỏi chỉ gắn Chuyên đề / Bài học
+              </p>
+            </div>
+            <span className="font-mono text-xs font-bold text-slate-600 tabular-nums">
+              {unassignedQuestions.length} câu
+            </span>
+          </button>
+
           {data.exams.map((ex) => {
             const qs = data.questions.filter((q) => q.examIds.includes(ex.id));
             const total = Math.round(qs.reduce((s, q) => s + q.points, 0) * 100) / 100;
             const subj = data.subjects.find((s) => s.id === ex.subjectId);
-            const isActive = ex.id === selectedExam?.id;
+            const isActive = !isUnassignedMode && ex.id === selectedExam?.id;
             const isExact10 = Math.abs(total - 10) < 0.01;
 
             return (
@@ -915,13 +1720,19 @@ export const AdminScoringSection: React.FC<AdminSectionCommonProps> = ({
                 onClick={() => {
                   setSelectedExamId(ex.id);
                   setPointDrafts({});
+                  setAttachQId('');
                 }}
                 className={`w-full text-left px-4 py-3 flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                   isActive ? 'bg-sky-50' : 'hover:bg-slate-50'
                 }`}
               >
                 <div>
-                  <p className="text-sm font-semibold text-slate-900">{ex.title}</p>
+                  <p className="text-sm font-semibold text-slate-900">
+                    {ex.title}
+                    {!ex.published && (
+                      <span className="ml-1.5 text-[11px] font-normal text-amber-700">(Ẩn)</span>
+                    )}
+                  </p>
                   <p className="text-xs text-slate-500">
                     {subj?.name} · {qs.length} câu
                   </p>
@@ -940,66 +1751,151 @@ export const AdminScoringSection: React.FC<AdminSectionCommonProps> = ({
       </div>
 
       <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-        {selectedExam ? (
-          <>
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
-              <div>
-                <h3 className="font-display text-base font-bold text-slate-900">
-                  Chi tiết phân bổ điểm — {selectedExam.title}
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Chỉnh điểm trực tiếp từng câu để cân bằng tổng thang điểm bộ đề
-                </p>
-              </div>
-              <div
-                className={`font-mono text-sm font-bold tabular-nums ${
-                  Math.abs(currentTotal - 10) < 0.01
-                    ? 'text-emerald-700'
-                    : 'text-amber-700'
-                }`}
-              >
-                Tổng: {currentTotal} / 10 điểm
-              </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
+          <div>
+            <h3 className="font-display text-base font-bold text-slate-900">
+              {isUnassignedMode
+                ? 'Thang điểm câu hỏi chưa gắn bộ đề'
+                : `Chi tiết phân bổ điểm — ${selectedExam?.title ?? ''}`}
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Chỉnh điểm trực tiếp, gắn thêm hoặc gỡ câu hỏi khỏi bộ đề
+            </p>
+          </div>
+          {!isUnassignedMode && (
+            <div
+              className={`font-mono text-sm font-bold tabular-nums ${
+                Math.abs(currentTotal - 10) < 0.01 ? 'text-emerald-700' : 'text-amber-700'
+              }`}
+            >
+              Tổng: {currentTotal} / 10 điểm
             </div>
+          )}
+        </div>
 
-            <div className="divide-y divide-slate-100">
-              {examQuestions.map((q, idx) => {
-                const draftVal = pointDrafts[q.id] ?? String(q.points);
-                const changed =
-                  pointDrafts[q.id] !== undefined &&
-                  Number(pointDrafts[q.id]) !== q.points;
+        {/* Quick attach existing question into this exam */}
+        {selectedExam && attachableQuestions.length > 0 && (
+          <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 flex flex-wrap items-center gap-2">
+            <select
+              value={attachQId}
+              onChange={(e) => setAttachQId(e.target.value)}
+              className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+            >
+              <option value="">-- Chọn câu hỏi cùng môn để gắn thêm vào đề này --</option>
+              {attachableQuestions.slice(0, 120).map((q) => (
+                <option key={q.id} value={q.id}>
+                  [{q.points}đ] {q.prompt.slice(0, 75)}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={!attachQId}
+              onClick={() => {
+                const target = data.questions.find((q) => q.id === attachQId);
+                if (!target) return;
+                const nextExamIds = Array.from(new Set([...target.examIds, selectedExam.id]));
+                onUpdateCms(
+                  (prev) => ({
+                    ...prev,
+                    questionOverrides: {
+                      ...prev.questionOverrides,
+                      [target.id]: {
+                        ...prev.questionOverrides[target.id],
+                        examIds: nextExamIds,
+                      },
+                    },
+                  }),
+                  'Quản lý thang điểm',
+                  'Gắn câu hỏi vào bộ đề',
+                  `${target.id} → ${selectedExam.title}`,
+                );
+                setAttachQId('');
+              }}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-sky-700 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span>Gắn vào đề</span>
+            </button>
+          </div>
+        )}
 
-                return (
-                  <div
-                    key={q.id}
-                    className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div className="space-y-0.5 max-w-xl">
-                      <p className="text-sm font-medium text-slate-900 line-clamp-2">
-                        <span className="font-mono text-slate-500 mr-1.5">Câu {idx + 1}.</span>
-                        {q.prompt}
-                      </p>
-                      <p className="text-xs text-slate-500">
-                        {getQuestionTypeLabel(q.type)}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <input
-                        type="number"
-                        step="0.25"
-                        min="0.25"
-                        max="10"
-                        value={draftVal}
-                        onChange={(e) =>
-                          setPointDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))
-                        }
-                        className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 text-right font-mono text-sm"
-                      />
+        <div className="divide-y divide-slate-100">
+          {activeQuestions.length === 0 ? (
+            <p className="py-6 text-sm text-slate-500 text-center">
+              Chưa có câu hỏi nào trong mục này.
+            </p>
+          ) : (
+            activeQuestions.map((q, idx) => {
+              const draftVal = pointDrafts[q.id] ?? String(q.points);
+              const changed =
+                pointDrafts[q.id] !== undefined && Number(pointDrafts[q.id]) !== q.points;
+
+              return (
+                <div
+                  key={q.id}
+                  className={`py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                    !q.published ? 'opacity-65' : ''
+                  }`}
+                >
+                  <div className="space-y-0.5 max-w-xl">
+                    <p className="text-sm font-medium text-slate-900 line-clamp-2">
+                      <span className="font-mono text-slate-500 mr-1.5">Câu {idx + 1}.</span>
+                      {q.prompt}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {getQuestionTypeLabel(q.type)}
+                      {!q.published && ' · Đang ẩn'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <input
+                      type="number"
+                      step="0.25"
+                      min="0.25"
+                      max="10"
+                      value={draftVal}
+                      onChange={(e) =>
+                        setPointDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))
+                      }
+                      className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 text-right font-mono text-sm"
+                    />
+                    <button
+                      type="button"
+                      disabled={!changed}
+                      onClick={() => {
+                        const pts = Math.max(0.25, Number(draftVal) || q.points);
+                        onUpdateCms(
+                          (prev) => ({
+                            ...prev,
+                            questionOverrides: {
+                              ...prev.questionOverrides,
+                              [q.id]: {
+                                ...prev.questionOverrides[q.id],
+                                points: pts,
+                              },
+                            },
+                          }),
+                          'Quản lý thang điểm',
+                          'Điều chỉnh điểm câu hỏi',
+                          `${q.id}: ${q.points}đ → ${pts}đ`,
+                        );
+                        setPointDrafts((prev) => {
+                          const next = { ...prev };
+                          delete next[q.id];
+                          return next;
+                        });
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold disabled:opacity-35 cursor-pointer"
+                    >
+                      Lưu
+                    </button>
+                    {selectedExam && (
                       <button
                         type="button"
-                        disabled={!changed}
+                        title="Gỡ câu hỏi khỏi bộ đề này (không xóa câu hỏi khỏi ngân hàng)"
                         onClick={() => {
-                          const pts = Math.max(0.25, Number(draftVal) || q.points);
+                          const nextExamIds = q.examIds.filter((id) => id !== selectedExam.id);
                           onUpdateCms(
                             (prev) => ({
                               ...prev,
@@ -1007,56 +1903,90 @@ export const AdminScoringSection: React.FC<AdminSectionCommonProps> = ({
                                 ...prev.questionOverrides,
                                 [q.id]: {
                                   ...prev.questionOverrides[q.id],
-                                  points: pts,
+                                  examIds: nextExamIds,
                                 },
                               },
                             }),
                             'Quản lý thang điểm',
-                            'Điều chỉnh điểm câu hỏi',
-                            `${q.id}: ${q.points}đ → ${pts}đ`,
+                            'Gỡ câu hỏi khỏi bộ đề',
+                            `${q.id} khỏi ${selectedExam.title}`,
                           );
-                          setPointDrafts((prev) => {
-                            const next = { ...prev };
-                            delete next[q.id];
-                            return next;
-                          });
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold disabled:opacity-35 cursor-pointer"
+                        className="p-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-600 cursor-pointer"
                       >
-                        Lưu
+                        <Unlink className="w-3.5 h-3.5" />
                       </button>
-                    </div>
+                    )}
+                    <button
+                      type="button"
+                      title={q.published ? 'Ẩn câu hỏi' : 'Hiện câu hỏi'}
+                      onClick={() => {
+                        const nextPub = !q.published;
+                        onUpdateCms(
+                          (prev) => ({
+                            ...prev,
+                            questionOverrides: {
+                              ...prev.questionOverrides,
+                              [q.id]: {
+                                ...prev.questionOverrides[q.id],
+                                published: nextPub,
+                              },
+                            },
+                          }),
+                          'Quản lý thang điểm',
+                          nextPub ? 'Hiện câu hỏi' : 'Ẩn câu hỏi',
+                          q.id,
+                        );
+                      }}
+                      className="p-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-600 cursor-pointer"
+                    >
+                      {q.published ? (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5 text-emerald-700" />
+                      )}
+                    </button>
                   </div>
-                );
-              })}
-            </div>
-          </>
-        ) : (
-          <p className="text-sm text-slate-500">Chọn một bộ đề bên trái để điều chỉnh thang điểm.</p>
-        )}
+                </div>
+              );
+            })
+          )}
+        </div>
       </div>
     </div>
   );
 };
 
 /* ============================================================================
- * 12. QUẢN LÝ HÌNH ẢNH (Media & Textbook Figures)
+ * 12. QUẢN LÝ HÌNH ẢNH (Media — Thêm / Sửa / Ẩn-Hiện / Xóa)
  * ============================================================================ */
 export const AdminMediaSection: React.FC<AdminSectionCommonProps> = ({
   data,
+  adminCloud,
   onUpdateCms,
 }) => {
   const [selectedQId, setSelectedQId] = useState<string>('');
   const [imgUrlDraft, setImgUrlDraft] = useState('');
   const [captionDraft, setCaptionDraft] = useState('');
   const [mediaNotice, setMediaNotice] = useState<string | null>(null);
-
   const [isUploadingMedia, setIsUploadingMedia] = useState(false);
+
+  const [editingQId, setEditingQId] = useState<string | null>(null);
+  const [editUrl, setEditUrl] = useState('');
+  const [editCaption, setEditCaption] = useState('');
 
   const questionsWithMedia = useMemo(
     () => data.questions.filter((q) => Boolean(q.imageUrl || q.angleDiagram)),
     [data.questions],
   );
+
+  const mediaDocByQuestionId = useMemo(() => {
+    const map = new Map<string, (typeof adminCloud.allMediaAssets)[number]>();
+    for (const m of adminCloud.allMediaAssets) {
+      if (m.questionId) map.set(m.questionId, m);
+    }
+    return map;
+  }, [adminCloud.allMediaAssets]);
 
   const handleUploadLocalImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1070,7 +2000,9 @@ export const AdminMediaSection: React.FC<AdminSectionCommonProps> = ({
     const cloudUpload = await tryUploadToCloudStorage(file, 'media_assets');
     if (cloudUpload) {
       setImgUrlDraft(cloudUpload.downloadUrl);
-      setMediaNotice('Đã tải ảnh lên Cloud Storage. Chọn câu hỏi và nhấn "Gắn hình ảnh" để xuất bản.');
+      setMediaNotice(
+        'Đã tải ảnh lên Cloud Storage. Chọn câu hỏi và nhấn "Gắn hình ảnh" để xuất bản.',
+      );
     } else {
       setMediaNotice(
         'Cloud Storage chưa bật CORS hoặc quyền ghi — vui lòng dán đường dẫn URL hình ảnh trực tiếp (ví dụ /assets/... hoặc https://...).',
@@ -1109,7 +2041,10 @@ export const AdminMediaSection: React.FC<AdminSectionCommonProps> = ({
       'Gắn hình minh họa câu hỏi',
       `${selectedQId}`,
     );
-    setMediaNotice(`Đã lưu vào bộ sưu tập mediaAssets và gắn hình ảnh cho câu hỏi ${selectedQId}.`);
+    setImgUrlDraft('');
+    setCaptionDraft('');
+    setSelectedQId('');
+    setMediaNotice(`Đã lưu và gắn hình ảnh cho câu hỏi ${selectedQId}.`);
   };
 
   return (
@@ -1121,7 +2056,7 @@ export const AdminMediaSection: React.FC<AdminSectionCommonProps> = ({
             Gắn hoặc thay thế hình minh họa cho câu hỏi
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Hỗ trợ tải tệp hình ảnh từ máy tính hoặc nhập đường dẫn hình ảnh nội bộ
+            Hỗ trợ tải tệp hình ảnh lên Cloud Storage hoặc nhập đường dẫn hình ảnh
           </p>
         </div>
 
@@ -1132,7 +2067,7 @@ export const AdminMediaSection: React.FC<AdminSectionCommonProps> = ({
             className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm"
           >
             <option value="">-- Chọn câu hỏi cần gắn ảnh --</option>
-            {data.questions.slice(0, 120).map((q) => (
+            {data.questions.map((q) => (
               <option key={q.id} value={q.id}>
                 [{q.id}] {q.prompt.slice(0, 55)}
               </option>
@@ -1179,20 +2114,22 @@ export const AdminMediaSection: React.FC<AdminSectionCommonProps> = ({
           </button>
         </div>
 
-        {mediaNotice && (
-          <p className="text-xs font-semibold text-emerald-700">{mediaNotice}</p>
-        )}
+        {mediaNotice && <p className="text-xs font-semibold text-emerald-700">{mediaNotice}</p>}
       </div>
 
       {/* Existing Media Library Grid */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <h3 className="font-display text-base font-bold text-slate-900">
-          Thư viện hình ảnh câu hỏi & đảo môn học ({questionsWithMedia.length + data.subjects.length} mục)
+          Thư viện hình ảnh câu hỏi & đảo môn học (
+          {questionsWithMedia.length + data.subjects.length} mục)
         </h3>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {data.subjects.map((s) => (
-            <div key={s.id} className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50">
+            <div
+              key={s.id}
+              className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50"
+            >
               <div className="aspect-[4/3] bg-slate-200 overflow-hidden">
                 <img
                   src={s.imageUrl}
@@ -1208,31 +2145,181 @@ export const AdminMediaSection: React.FC<AdminSectionCommonProps> = ({
             </div>
           ))}
 
-          {questionsWithMedia.map((q) => (
-            <div key={q.id} className="border border-slate-200 rounded-xl overflow-hidden bg-white">
-              <div className="aspect-[4/3] bg-slate-50 flex items-center justify-center p-2 overflow-hidden">
-                {q.imageUrl ? (
-                  <img
-                    src={q.imageUrl}
-                    alt={q.imageCaption ?? q.id}
-                    referrerPolicy="no-referrer"
-                    className="max-h-full max-w-full object-contain"
-                  />
-                ) : (
-                  <div className="text-center space-y-1">
-                    <BookOpen className="w-6 h-6 text-sky-600 mx-auto" />
-                    <p className="text-xs font-semibold text-slate-700">
-                      Hình vẽ góc hình học SVG ({q.angleDiagram?.degrees}°)
-                    </p>
-                  </div>
-                )}
+          {questionsWithMedia.map((q) => {
+            const mediaDoc = mediaDocByQuestionId.get(q.id);
+            const isHidden = mediaDoc?.status === 'draft';
+            const isEditing = editingQId === q.id;
+
+            return (
+              <div
+                key={q.id}
+                className={`border border-slate-200 rounded-xl overflow-hidden bg-white flex flex-col ${
+                  isHidden ? 'opacity-65' : ''
+                }`}
+              >
+                <div className="aspect-[4/3] bg-slate-50 flex items-center justify-center p-2 overflow-hidden">
+                  {q.imageUrl ? (
+                    <img
+                      src={q.imageUrl}
+                      alt={q.imageCaption ?? q.id}
+                      referrerPolicy="no-referrer"
+                      className="max-h-full max-w-full object-contain"
+                    />
+                  ) : (
+                    <div className="text-center space-y-1">
+                      <BookOpen className="w-6 h-6 text-sky-600 mx-auto" />
+                      <p className="text-xs font-semibold text-slate-700">
+                        Hình vẽ góc hình học SVG ({q.angleDiagram?.degrees}°)
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-3 space-y-2 border-t border-slate-100 flex-1 flex flex-col justify-between">
+                  {isEditing ? (
+                    <div className="space-y-2">
+                      <input
+                        type="text"
+                        value={editUrl}
+                        onChange={(e) => setEditUrl(e.target.value)}
+                        placeholder="URL hình ảnh"
+                        className="w-full px-2 py-1 rounded border border-slate-300 text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={editCaption}
+                        onChange={(e) => setEditCaption(e.target.value)}
+                        placeholder="Chú thích ảnh"
+                        className="w-full px-2 py-1 rounded border border-slate-300 text-xs"
+                      />
+                      <div className="flex justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingQId(null)}
+                          className="px-2 py-1 rounded border border-slate-300 text-[11px] cursor-pointer"
+                        >
+                          Hủy
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!editUrl.trim()) return;
+                            void upsertMediaAssetDoc({
+                              id: mediaDoc?.id ?? `media_${q.id}`,
+                              subjectId: q.subjectId,
+                              questionId: q.id,
+                              title: editCaption.trim() || `Hình minh họa câu ${q.id}`,
+                              altText: editCaption.trim() || q.prompt.slice(0, 120),
+                              url: editUrl.trim(),
+                              status: 'published',
+                            });
+                            onUpdateCms(
+                              (prev) => ({
+                                ...prev,
+                                questionOverrides: {
+                                  ...prev.questionOverrides,
+                                  [q.id]: {
+                                    ...prev.questionOverrides[q.id],
+                                    imageUrl: editUrl.trim(),
+                                    imageCaption: editCaption.trim() || undefined,
+                                  },
+                                },
+                              }),
+                              'Quản lý hình ảnh',
+                              'Cập nhật hình minh họa',
+                              q.id,
+                            );
+                            setEditingQId(null);
+                          }}
+                          className="px-2.5 py-1 rounded bg-slate-900 text-white text-[11px] font-semibold cursor-pointer"
+                        >
+                          Lưu
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="space-y-0.5">
+                        <p className="font-mono text-[11px] text-sky-700 truncate">
+                          {q.id} {isHidden ? '· Đang ẩn' : ''}
+                        </p>
+                        <p className="text-xs text-slate-700 line-clamp-2">{q.prompt}</p>
+                      </div>
+
+                      {q.imageUrl && (
+                        <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-slate-100">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingQId(q.id);
+                              setEditUrl(q.imageUrl ?? '');
+                              setEditCaption(q.imageCaption ?? '');
+                            }}
+                            className="px-2 py-1 rounded border border-slate-300 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          >
+                            Sửa
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextStatus = isHidden ? 'published' : 'draft';
+                              void upsertMediaAssetDoc({
+                                id: mediaDoc?.id ?? `media_${q.id}`,
+                                subjectId: q.subjectId,
+                                questionId: q.id,
+                                title: q.imageCaption || `Hình minh họa câu ${q.id}`,
+                                altText: q.prompt.slice(0, 120),
+                                url: q.imageUrl ?? '',
+                                status: nextStatus,
+                              });
+                              setMediaNotice(
+                                nextStatus === 'draft'
+                                  ? `Đã ẩn hồ sơ ảnh của câu ${q.id}.`
+                                  : `Đã hiển thị lại ảnh của câu ${q.id}.`,
+                              );
+                            }}
+                            className="px-2 py-1 rounded border border-slate-300 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          >
+                            {isHidden ? 'Hiện' : 'Ẩn'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void (async () => {
+                                if (mediaDoc) {
+                                  await deleteMediaAssetDoc(mediaDoc.id);
+                                }
+                                onUpdateCms(
+                                  (prev) => ({
+                                    ...prev,
+                                    questionOverrides: {
+                                      ...prev.questionOverrides,
+                                      [q.id]: {
+                                        ...prev.questionOverrides[q.id],
+                                        imageUrl: undefined,
+                                        imageCaption: undefined,
+                                      },
+                                    },
+                                  }),
+                                  'Quản lý hình ảnh',
+                                  'Xóa hình minh họa khỏi câu hỏi',
+                                  q.id,
+                                );
+                                setMediaNotice(`Đã gỡ hình ảnh khỏi câu hỏi ${q.id}.`);
+                              })();
+                            }}
+                            className="px-2 py-1 rounded border border-rose-200 text-[11px] font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                          >
+                            Xóa
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
               </div>
-              <div className="p-3 space-y-0.5 border-t border-slate-100">
-                <p className="font-mono text-[11px] text-sky-700 truncate">{q.id}</p>
-                <p className="text-xs text-slate-700 line-clamp-2">{q.prompt}</p>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     </div>
@@ -1240,7 +2327,7 @@ export const AdminMediaSection: React.FC<AdminSectionCommonProps> = ({
 };
 
 /* ============================================================================
- * 13. CHẤM BÀI TỰ LUẬN (Manual Essay Grading)
+ * 13. CHẤM BÀI TỰ LUẬN (Manual Essay Grading — Lưu / Sửa / Xóa điểm chấm)
  * ============================================================================ */
 export const AdminEssayGradingSection: React.FC<AdminSectionCommonProps> = ({
   cms,
@@ -1253,6 +2340,7 @@ export const AdminEssayGradingSection: React.FC<AdminSectionCommonProps> = ({
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
   const [scoreDrafts, setScoreDrafts] = useState<Record<string, string>>({});
   const [feedbackDrafts, setFeedbackDrafts] = useState<Record<string, string>>({});
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
 
   const essaySubmissions = useMemo(() => {
     const qMap = new Map(data.questions.map((q) => [q.id, q]));
@@ -1260,6 +2348,7 @@ export const AdminEssayGradingSection: React.FC<AdminSectionCommonProps> = ({
     const seenKeys = new Set<string>();
     const list: {
       key: string;
+      cloudAnswerId?: string;
       sessionId: string;
       sessionTitle: string;
       updatedAtIso: string;
@@ -1279,6 +2368,7 @@ export const AdminEssayGradingSection: React.FC<AdminSectionCommonProps> = ({
         const att = attemptMap.get(sa.attemptId);
         list.push({
           key,
+          cloudAnswerId: sa.id,
           sessionId: sa.attemptId,
           sessionTitle: att
             ? `${att.studentName ? `${att.studentName} · ` : ''}${att.targetTitle}`
@@ -1316,7 +2406,13 @@ export const AdminEssayGradingSection: React.FC<AdminSectionCommonProps> = ({
       }
     }
     return list;
-  }, [adminCloud.studentAnswers, adminCloud.studentAttempts, data.questions, sessions, subjectFilter]);
+  }, [
+    adminCloud.studentAnswers,
+    adminCloud.studentAttempts,
+    data.questions,
+    sessions,
+    subjectFilter,
+  ]);
 
   return (
     <div className="space-y-4">
@@ -1347,7 +2443,7 @@ export const AdminEssayGradingSection: React.FC<AdminSectionCommonProps> = ({
         <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-2">
           <AlertCircle className="w-8 h-8 text-slate-400 mx-auto" />
           <p className="text-sm font-semibold text-slate-800">
-            Chưa có bài tự luận nào được học sinh nộp trên thiết bị này
+            Chưa có bài tự luận nào được học sinh nộp
           </p>
           <p className="text-xs text-slate-500 max-w-md mx-auto">
             Khi học sinh hoàn thành đề có câu Tự luận, Toán có lời văn hoặc Tính thuận tiện, bài làm sẽ xuất hiện tại đây để giáo viên chấm điểm và ghi nhận xét.
@@ -1358,10 +2454,9 @@ export const AdminEssayGradingSection: React.FC<AdminSectionCommonProps> = ({
           {essaySubmissions.map((item) => {
             const saved = cms.essayGrades[item.key];
             const scoreVal =
-              scoreDrafts[item.key] ??
-              (saved ? String(saved.earnedPoints) : '');
-            const fbVal =
-              feedbackDrafts[item.key] ?? (saved?.teacherFeedback ?? '');
+              scoreDrafts[item.key] ?? (saved ? String(saved.earnedPoints) : '');
+            const fbVal = feedbackDrafts[item.key] ?? saved?.teacherFeedback ?? '';
+            const isConfirmDel = confirmDeleteKey === item.key;
 
             return (
               <div
@@ -1399,7 +2494,9 @@ export const AdminEssayGradingSection: React.FC<AdminSectionCommonProps> = ({
                     </p>
                   </div>
                   <div className="rounded-lg bg-emerald-50/50 border border-emerald-200 p-3.5 space-y-1">
-                    <p className="text-xs font-semibold text-emerald-800">Đáp án mẫu & hướng dẫn chấm</p>
+                    <p className="text-xs font-semibold text-emerald-800">
+                      Đáp án mẫu & hướng dẫn chấm
+                    </p>
                     <p className="text-slate-800 leading-relaxed">
                       {getCorrectAnswerSummary(item.question)}
                     </p>
@@ -1428,39 +2525,88 @@ export const AdminEssayGradingSection: React.FC<AdminSectionCommonProps> = ({
                     placeholder="Nhập lời nhận xét của giáo viên..."
                     className="flex-1 px-3 py-2 rounded-lg border border-slate-300 text-sm"
                   />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const earned = Math.max(
-                        0,
-                        Math.min(item.question.points, Number(scoreVal) || 0),
-                      );
-                      onUpdateCms(
-                        (prev) => ({
-                          ...prev,
-                          essayGrades: {
-                            ...prev.essayGrades,
-                            [item.key]: {
-                              sessionId: item.sessionId,
-                              questionId: item.question.id,
-                              earnedPoints: earned,
-                              maxPoints: item.question.points,
-                              teacherFeedback: fbVal.trim(),
-                              gradedAtIso: new Date().toISOString(),
-                              graderEmail: actorEmail,
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const earned = Math.max(
+                          0,
+                          Math.min(item.question.points, Number(scoreVal) || 0),
+                        );
+                        onUpdateCms(
+                          (prev) => ({
+                            ...prev,
+                            essayGrades: {
+                              ...prev.essayGrades,
+                              [item.key]: {
+                                sessionId: item.sessionId,
+                                questionId: item.question.id,
+                                earnedPoints: earned,
+                                maxPoints: item.question.points,
+                                teacherFeedback: fbVal.trim(),
+                                gradedAtIso: new Date().toISOString(),
+                                graderEmail: actorEmail,
+                              },
                             },
-                          },
-                        }),
-                        'Chấm bài tự luận',
-                        'Chấm điểm tự luận',
-                        `${item.question.id}: ${earned}/${item.question.points}đ`,
-                      );
-                    }}
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>Lưu điểm chấm</span>
-                  </button>
+                          }),
+                          'Chấm bài tự luận',
+                          'Chấm điểm tự luận',
+                          `${item.question.id}: ${earned}/${item.question.points}đ`,
+                        );
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Lưu điểm chấm</span>
+                    </button>
+
+                    {(saved || item.cloudAnswerId) &&
+                      (isConfirmDel ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void (async () => {
+                                const docId =
+                                  item.cloudAnswerId ??
+                                  `${item.sessionId}_${item.question.id}`;
+                                await deleteEssayGradeInCloud(docId);
+                                onUpdateCms(
+                                  (prev) => {
+                                    const nextGrades = { ...prev.essayGrades };
+                                    delete nextGrades[item.key];
+                                    return { ...prev, essayGrades: nextGrades };
+                                  },
+                                  'Chấm bài tự luận',
+                                  'Xóa bản ghi chấm tự luận',
+                                  item.question.id,
+                                );
+                                setConfirmDeleteKey(null);
+                              })();
+                            }}
+                            className="px-3 py-2 rounded-lg bg-rose-600 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Xác nhận xóa
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteKey(null)}
+                            className="px-2.5 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer"
+                          >
+                            Hủy
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteKey(item.key)}
+                          className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-rose-200 hover:bg-rose-50 text-xs font-semibold text-rose-700 cursor-pointer whitespace-nowrap"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Xóa</span>
+                        </button>
+                      ))}
+                  </div>
                 </div>
               </div>
             );

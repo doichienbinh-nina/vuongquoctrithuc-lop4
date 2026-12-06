@@ -266,6 +266,14 @@ export interface BackupRecord extends BaseSharedRecord {
   status: 'completed' | 'restored' | 'archived';
 }
 
+export interface HiddenBaselineIds {
+  subjects?: string[];
+  exams?: string[];
+  topics?: string[];
+  lessons?: string[];
+  questions?: string[];
+}
+
 export interface AppSettingsRecord extends BaseSharedRecord {
   appDisplayName: string;
   defaultShuffleOptions: boolean;
@@ -274,5 +282,6 @@ export interface AppSettingsRecord extends BaseSharedRecord {
   mockExamLowTimePercent: number;
   mockExamTimers: Partial<Record<SubjectId, number>>;
   announcementBanner?: string;
+  hiddenBaselineIds?: HiddenBaselineIds;
   status: 'published' | 'draft';
 }

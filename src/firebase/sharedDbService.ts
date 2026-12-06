@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   limit,
@@ -30,6 +31,7 @@ import {
   ChapterRecord,
   ContentStatus,
   ExamSetRecord,
+  HiddenBaselineIds,
   ImportJobRecord,
   KnowledgeUnitRecord,
   LessonRecord,
@@ -443,6 +445,10 @@ export function subscribePublishedCurriculum(
       mockExamLowTimePercent: Number(d.mockExamLowTimePercent ?? 20),
       mockExamTimers: (d.mockExamTimers as Partial<Record<SubjectId, number>>) || {},
       announcementBanner: typeof d.announcementBanner === 'string' ? d.announcementBanner : '',
+      hiddenBaselineIds:
+        d.hiddenBaselineIds && typeof d.hiddenBaselineIds === 'object'
+          ? (d.hiddenBaselineIds as HiddenBaselineIds)
+          : undefined,
       status: (d.status as 'published' | 'draft') || 'published',
       createdAtIso: timestampToIso(d.createdAt),
       updatedAtIso: timestampToIso(d.updatedAt),
@@ -1387,6 +1393,55 @@ export async function gradeStudentEssayAnswerInCloud(params: {
   );
 }
 
+export async function deleteEssayGradeInCloud(answerId: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+  const safeId = sanitizeDocId(answerId);
+  const path = `${SHARED_COLLECTIONS.studentAnswers}/${safeId}`;
+  try {
+    await deleteDoc(doc(db, SHARED_COLLECTIONS.studentAnswers, safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteMediaAssetDoc(assetId: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+  const safeId = sanitizeDocId(assetId);
+  const path = `${SHARED_COLLECTIONS.mediaAssets}/${safeId}`;
+  try {
+    await deleteDoc(doc(db, SHARED_COLLECTIONS.mediaAssets, safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteKnowledgeUnitDoc(unitId: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+  const safeId = sanitizeDocId(unitId);
+  const path = `${SHARED_COLLECTIONS.knowledgeUnits}/${safeId}`;
+  try {
+    await deleteDoc(doc(db, SHARED_COLLECTIONS.knowledgeUnits, safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+function sanitizeHiddenBaselineIds(input?: HiddenBaselineIds): HiddenBaselineIds | undefined {
+  if (!input) return undefined;
+  const cleanList = (arr?: string[]) =>
+    Array.from(new Set((arr ?? []).map((id) => sanitizeDocId(id)))).slice(0, 500);
+  return {
+    subjects: cleanList(input.subjects),
+    exams: cleanList(input.exams),
+    topics: cleanList(input.topics),
+    lessons: cleanList(input.lessons),
+    questions: cleanList(input.questions),
+  };
+}
+
 export async function saveAppSettingsToCloud(params: {
   appDisplayName: string;
   defaultShuffleOptions: boolean;
@@ -1395,11 +1450,27 @@ export async function saveAppSettingsToCloud(params: {
   mockExamLowTimePercent: number;
   mockExamTimers: Partial<Record<SubjectId, number>>;
   announcementBanner: string;
+  hiddenBaselineIds?: HiddenBaselineIds;
 }): Promise<void> {
   const cleanTimers: Record<string, number> = {};
   for (const [k, v] of Object.entries(params.mockExamTimers)) {
     if (typeof v === 'number' && Number.isFinite(v) && v >= 5 && v <= 180) {
       cleanTimers[sanitizeDocId(k, 32)] = Math.round(v);
+    }
+  }
+
+  let resolvedHidden = sanitizeHiddenBaselineIds(params.hiddenBaselineIds);
+  if (!resolvedHidden) {
+    try {
+      const existingSnap = await getDoc(doc(db, SHARED_COLLECTIONS.appSettings, 'global'));
+      const existingHidden = existingSnap.exists()
+        ? (existingSnap.data().hiddenBaselineIds as HiddenBaselineIds | undefined)
+        : undefined;
+      if (existingHidden) {
+        resolvedHidden = sanitizeHiddenBaselineIds(existingHidden);
+      }
+    } catch {
+      // ignore read miss
     }
   }
 
@@ -1415,6 +1486,7 @@ export async function saveAppSettingsToCloud(params: {
       mockExamLowTimePercent: Math.max(5, Math.min(50, Math.round(params.mockExamLowTimePercent || 20))),
       mockExamTimers: cleanTimers,
       announcementBanner: params.announcementBanner.slice(0, 400),
+      hiddenBaselineIds: resolvedHidden,
       status: 'published',
     },
     [
@@ -1425,9 +1497,88 @@ export async function saveAppSettingsToCloud(params: {
       'mockExamLowTimePercent',
       'mockExamTimers',
       'announcementBanner',
+      'hiddenBaselineIds',
       'status',
     ],
   );
+}
+
+/**
+ * Syncs hidden/deleted IDs into /appSettings/global so hiding or deleting
+ * any baseline or cloud item takes effect immediately on every student device.
+ */
+export async function syncHiddenBaselineIdsInCloud(
+  updates: { kind: keyof HiddenBaselineIds; id: string; hidden: boolean }[],
+): Promise<void> {
+  if (updates.length === 0) return;
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+
+  const refDoc = doc(db, SHARED_COLLECTIONS.appSettings, 'global');
+  let existingData: Record<string, unknown> | null = null;
+  try {
+    const snap = await getDoc(refDoc);
+    if (snap.exists()) existingData = snap.data() as Record<string, unknown>;
+  } catch {
+    existingData = null;
+  }
+
+  const prevHidden: HiddenBaselineIds =
+    (existingData?.hiddenBaselineIds as HiddenBaselineIds | undefined) ?? {};
+  const sets: Record<keyof HiddenBaselineIds, Set<string>> = {
+    subjects: new Set(prevHidden.subjects ?? []),
+    exams: new Set(prevHidden.exams ?? []),
+    topics: new Set(prevHidden.topics ?? []),
+    lessons: new Set(prevHidden.lessons ?? []),
+    questions: new Set(prevHidden.questions ?? []),
+  };
+
+  for (const u of updates) {
+    const safe = sanitizeDocId(u.id);
+    if (u.hidden) {
+      sets[u.kind].add(safe);
+    } else {
+      sets[u.kind].delete(safe);
+    }
+  }
+
+  const nextHidden: HiddenBaselineIds = {
+    subjects: Array.from(sets.subjects).slice(0, 500),
+    exams: Array.from(sets.exams).slice(0, 500),
+    topics: Array.from(sets.topics).slice(0, 500),
+    lessons: Array.from(sets.lessons).slice(0, 500),
+    questions: Array.from(sets.questions).slice(0, 500),
+  };
+
+  await saveAppSettingsToCloud({
+    appDisplayName:
+      typeof existingData?.appDisplayName === 'string'
+        ? existingData.appDisplayName
+        : 'Vương Quốc Tri Thức',
+    defaultShuffleOptions:
+      typeof existingData?.defaultShuffleOptions === 'boolean'
+        ? existingData.defaultShuffleOptions
+        : true,
+    defaultSoundEnabled:
+      typeof existingData?.defaultSoundEnabled === 'boolean'
+        ? existingData.defaultSoundEnabled
+        : true,
+    allowGuestPractice:
+      typeof existingData?.allowGuestPractice === 'boolean'
+        ? existingData.allowGuestPractice
+        : true,
+    mockExamLowTimePercent:
+      typeof existingData?.mockExamLowTimePercent === 'number'
+        ? existingData.mockExamLowTimePercent
+        : 20,
+    mockExamTimers:
+      (existingData?.mockExamTimers as Partial<Record<SubjectId, number>> | undefined) ?? {},
+    announcementBanner:
+      typeof existingData?.announcementBanner === 'string'
+        ? existingData.announcementBanner
+        : '',
+    hiddenBaselineIds: nextHidden,
+  });
 }
 
 export async function createCloudBackupRecord(params: {
