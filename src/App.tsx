@@ -30,15 +30,33 @@ import { CatalogView } from './components/views/CatalogView';
 import { PracticeArena } from './components/views/PracticeArena';
 import { SummaryView } from './components/views/SummaryView';
 import { ProgressView } from './components/views/ProgressView';
-import { AdminFoundationView } from './components/views/AdminFoundationView';
+import { AdminDashboardShell } from './components/admin/AdminDashboardShell';
+import { AdminLoginGate } from './components/admin/AdminLoginGate';
 
 function createSessionId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function isAdminUrlLocation(): boolean {
+  if (typeof window === 'undefined') return false;
+  const p = window.location.pathname.toLowerCase();
+  const h = window.location.hash.toLowerCase();
+  return p === '/admin' || p.startsWith('/admin/') || h === '#/admin' || h.startsWith('#/admin/');
+}
+
 const AppShell: React.FC = () => {
-  const { user, isOwner, authReady, updateLearnerStats, authError } = useAuth();
-  const [route, setRoute] = useState<AppRoute>('map');
+  const {
+    user,
+    isOwner,
+    isSigningIn,
+    updateLearnerStats,
+    authError,
+    clearAuthError,
+    signInWithGoogleRedirect,
+  } = useAuth();
+  const [route, setRoute] = useState<AppRoute>(() =>
+    isAdminUrlLocation() ? 'admin' : 'map',
+  );
   const [selectedSubjectId, setSelectedSubjectId] = useState<SubjectId>('toan');
   const [studyMode, setStudyMode] = useState<StudyMode>('practice');
   const [mockTimerConfig, setMockTimerConfig] = useState<MockExamTimerConfig>(() =>
@@ -58,12 +76,29 @@ const AppShell: React.FC = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [route]);
 
-  // Immediately kick guests or non-owner accounts out of the admin route (e.g. after sign-out)
+  // Keep /admin URL synced with browser history (Back/Forward and direct URL /admin)
   useEffect(() => {
-    if (route === 'admin' && authReady && (!user || !isOwner)) {
-      setRoute('map');
+    const syncFromUrl = () => {
+      if (isAdminUrlLocation()) {
+        setRoute('admin');
+      } else {
+        setRoute((prev) => (prev === 'admin' ? 'map' : prev));
+      }
+    };
+    window.addEventListener('popstate', syncFromUrl);
+    window.addEventListener('hashchange', syncFromUrl);
+    return () => {
+      window.removeEventListener('popstate', syncFromUrl);
+      window.removeEventListener('hashchange', syncFromUrl);
+    };
+  }, []);
+
+  const exitAdminToStudent = useCallback(() => {
+    if (isAdminUrlLocation()) {
+      window.history.pushState(null, '', '/');
     }
-  }, [authReady, isOwner, route, user]);
+    setRoute('map');
+  }, []);
 
   const handleToggleSound = useCallback(() => {
     setSoundEnabled((prev) => {
@@ -261,23 +296,67 @@ const AppShell: React.FC = () => {
 
   const handleNavigate = useCallback(
     (nextRoute: 'map' | 'catalog' | 'progress' | 'admin') => {
-      if (nextRoute === 'admin' && (!user || !isOwner)) {
-        setRoute('map');
+      if (nextRoute === 'admin') {
+        if (!user || !isOwner) {
+          setRoute('map');
+          return;
+        }
+        window.history.pushState(null, '', '/admin');
+        setRoute('admin');
         return;
+      }
+      if (isAdminUrlLocation()) {
+        window.history.pushState(null, '', '/');
       }
       setRoute(nextRoute);
     },
     [isOwner, user],
   );
 
+  // Dedicated standalone Admin Area (/admin) — completely distinct from student game shell
+  if (route === 'admin') {
+    if (!user || !isOwner) {
+      return <AdminLoginGate onBackToStudentApp={exitAdminToStudent} />;
+    }
+    return (
+      <AdminDashboardShell
+        sessions={sessions}
+        mockTimerConfig={mockTimerConfig}
+        onUpdateMockTimerConfig={handleUpdateMockTimerConfig}
+        onExitToStudentApp={exitAdminToStudent}
+      />
+    );
+  }
+
+  // Student Educational Game Shell
   return (
     <div className="min-h-screen flex flex-col bg-[#EEF4FA] text-slate-900">
       <Header activeRoute={route} onNavigate={handleNavigate} />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
         {authError && (
-          <div className="mb-6 rounded-2xl bg-rose-50 border-2 border-rose-200 px-4 py-3 text-sm font-bold text-rose-800">
-            {authError}
+          <div
+            role="alert"
+            className="mb-6 rounded-2xl bg-rose-50 border-2 border-rose-200 px-5 py-4 text-sm text-rose-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <p className="font-semibold leading-relaxed">{authError}</p>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={isSigningIn}
+                onClick={() => void signInWithGoogleRedirect()}
+                className="px-3.5 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                Thử đăng nhập chuyển hướng
+              </button>
+              <button
+                type="button"
+                onClick={clearAuthError}
+                className="px-3 py-2 rounded-xl bg-white border border-rose-300 hover:bg-rose-100 text-rose-800 text-xs font-bold cursor-pointer"
+              >
+                Đóng
+              </button>
+            </div>
           </div>
         )}
 
@@ -371,14 +450,6 @@ const AppShell: React.FC = () => {
             }}
             onDeleteDraft={handleDeleteDraft}
             onOpenCatalog={() => setRoute('catalog')}
-          />
-        )}
-
-        {route === 'admin' && user && isOwner && (
-          <AdminFoundationView
-            mockTimerConfig={mockTimerConfig}
-            onUpdateMockTimerConfig={handleUpdateMockTimerConfig}
-            onBackToMap={() => setRoute('map')}
           />
         )}
       </main>
