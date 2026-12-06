@@ -1,0 +1,6 @@
+{
+  "name": "Vương Quốc Tri Thức",
+  "description": "Ứng dụng game giáo dục 3D hoạt hình với bản đồ thế giới tri thức 5 môn học, luyện đề tương tác, hướng dẫn 3 bước, chấm điểm từng ý và lưu tiến độ học tập.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

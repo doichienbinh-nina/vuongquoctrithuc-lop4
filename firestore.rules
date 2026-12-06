@@ -1,0 +1,334 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Reusable Hardened Global Helpers
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedOwner() {
+      return isVerified() && request.auth.token.email == 'suongdinh1502@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedOwner() ||
+        (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'role', 'gradeLevel',
+          'totalXp', 'completedSessions', 'perfectSessions',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'photoUrl', 'role', 'gradeLevel',
+          'totalXp', 'completedSessions', 'perfectSessions',
+          'createdAt', 'updatedAt'
+        ])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500))
+        && data.role in ['student', 'owner']
+        && data.gradeLevel is number && data.gradeLevel >= 1 && data.gradeLevel <= 12
+        && data.totalXp is number && data.totalXp >= 0 && data.totalXp <= 10000000
+        && data.completedSessions is number && data.completedSessions >= 0 && data.completedSessions <= 100000
+        && data.perfectSessions is number && data.perfectSessions >= 0 && data.perfectSessions <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminGrant(data, adminId) {
+      return data.keys().hasAll(['uid', 'role', 'grantedAt'])
+        && data.keys().hasOnly(['uid', 'role', 'note', 'grantedAt'])
+        && data.uid == adminId
+        && isValidId(data.uid)
+        && data.role in ['owner', 'admin']
+        && (!('note' in data) || (data.note is string && data.note.size() <= 200))
+        && data.grantedAt is timestamp;
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list
+        && arr.size() <= maxLen
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 128));
+    }
+
+    function isValidPracticeProgress(data, userId, sessionId) {
+      return data.keys().hasAll([
+          'sessionId', 'userId', 'mode', 'subjectId', 'targetId', 'targetTitle',
+          'status', 'currentIndex', 'answeredCount', 'totalQuestions',
+          'score', 'maxScore', 'accuracyPercent', 'elapsedSeconds',
+          'wrongQuestionIds', 'answersMap', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sessionId', 'userId', 'mode', 'subjectId', 'targetId', 'targetTitle',
+          'status', 'currentIndex', 'answeredCount', 'totalQuestions',
+          'score', 'maxScore', 'accuracyPercent', 'elapsedSeconds',
+          'wrongQuestionIds', 'answersMap', 'createdAt', 'updatedAt'
+        ])
+        && data.sessionId == sessionId
+        && isValidId(data.sessionId)
+        && data.userId == userId
+        && isValidId(data.userId)
+        && data.mode in ['exam', 'topic', 'lesson']
+        && isValidId(data.subjectId) && data.subjectId.size() <= 64
+        && isValidId(data.targetId)
+        && data.targetTitle is string && data.targetTitle.size() >= 1 && data.targetTitle.size() <= 180
+        && data.status in ['in_progress', 'completed']
+        && data.currentIndex is number && data.currentIndex >= 0 && data.currentIndex <= 200
+        && data.answeredCount is number && data.answeredCount >= 0 && data.answeredCount <= 200
+        && data.totalQuestions is number && data.totalQuestions >= 1 && data.totalQuestions <= 200
+        && data.score is number && data.score >= 0 && data.score <= 1000
+        && data.maxScore is number && data.maxScore >= 0 && data.maxScore <= 1000
+        && data.accuracyPercent is number && data.accuracyPercent >= 0 && data.accuracyPercent <= 100
+        && data.elapsedSeconds is number && data.elapsedSeconds >= 0 && data.elapsedSeconds <= 86400
+        && isValidStringList(data.wrongQuestionIds, 100)
+        && data.answersMap is map && data.answersMap.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubjectMastery(data, userId, subjectId) {
+      return data.keys().hasAll([
+          'userId', 'subjectId', 'completedIds', 'bestPercent', 'totalAttempts', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'subjectId', 'completedIds', 'bestPercent', 'totalAttempts', 'updatedAt'
+        ])
+        && data.userId == userId
+        && isValidId(data.userId)
+        && data.subjectId == subjectId
+        && isValidId(data.subjectId) && data.subjectId.size() <= 64
+        && isValidStringList(data.completedIds, 200)
+        && data.bestPercent is number && data.bestPercent >= 0 && data.bestPercent <= 100
+        && data.totalAttempts is number && data.totalAttempts >= 0 && data.totalAttempts <= 100000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuestionBankMeta(data, bankId) {
+      return data.keys().hasAll([
+          'bankId', 'ownerId', 'subjectId', 'title', 'version',
+          'isPublished', 'itemCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'bankId', 'ownerId', 'subjectId', 'title', 'version',
+          'isPublished', 'itemCount', 'createdAt', 'updatedAt'
+        ])
+        && data.bankId == bankId
+        && isValidId(data.bankId)
+        && isValidId(data.ownerId)
+        && isValidId(data.subjectId) && data.subjectId.size() <= 64
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.version is number && data.version >= 1 && data.version <= 1000
+        && data.isPublished is bool
+        && data.itemCount is number && data.itemCount >= 0 && data.itemCount <= 5000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection 1: /users/{userId}
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && isOwner(userId)
+        && (incoming().role == 'student' || isBootstrappedOwner())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoUrl', 'gradeLevel',
+              'totalXp', 'completedSessions', 'perfectSessions', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(userId);
+
+      // Subcollection 1A: /users/{userId}/progress/{sessionId}
+      match /progress/{sessionId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(sessionId)
+          && (isOwner(userId) || isAdmin());
+
+        allow list: if isSignedIn() && isValidId(userId)
+          && ((isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin());
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(sessionId)
+          && isValidPracticeProgress(incoming(), userId, sessionId)
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(sessionId)
+          && isValidPracticeProgress(incoming(), userId, sessionId)
+          && incoming().sessionId == existing().sessionId
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (
+              isOwner(userId)
+              && existing().status == 'in_progress'
+              && exists(/databases/$(database)/documents/users/$(userId))
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'currentIndex', 'answeredCount', 'score', 'maxScore',
+                'accuracyPercent', 'elapsedSeconds', 'wrongQuestionIds',
+                'answersMap', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isVerified() && isValidId(userId) && isValidId(sessionId)
+          && (isAdmin() || (isOwner(userId) && existing().status == 'in_progress'));
+      }
+
+      // Subcollection 1B: /users/{userId}/mastery/{subjectId}
+      match /mastery/{subjectId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(subjectId)
+          && (isOwner(userId) || isAdmin());
+
+        allow list: if isSignedIn() && isValidId(userId)
+          && ((isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin());
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(subjectId)
+          && isValidSubjectMastery(incoming(), userId, subjectId)
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidSubjectMastery(incoming(), userId, subjectId)
+          && incoming().userId == existing().userId
+          && incoming().subjectId == existing().subjectId
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (
+              isOwner(userId)
+              && exists(/databases/$(database)/documents/users/$(userId))
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'completedIds', 'bestPercent', 'totalAttempts', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isAdmin() && isValidId(userId) && isValidId(subjectId);
+      }
+    }
+
+    // =========================================================================
+    // Collection 2: /admins/{adminId}
+    // =========================================================================
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(adminId)
+        && isValidAdminGrant(incoming(), adminId)
+        && isAdmin()
+        && incoming().grantedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(adminId)
+        && isValidAdminGrant(incoming(), adminId)
+        && isAdmin()
+        && incoming().uid == existing().uid
+        && incoming().grantedAt == existing().grantedAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'note']);
+
+      allow delete: if isBootstrappedOwner() && isValidId(adminId);
+    }
+
+    // =========================================================================
+    // Collection 3: /questionBanks/{bankId}
+    // =========================================================================
+    match /questionBanks/{bankId} {
+      allow get: if isSignedIn() && isValidId(bankId)
+        && (resource.data.isPublished == true || isAdmin());
+
+      allow list: if isSignedIn()
+        && (resource.data.isPublished == true || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(bankId)
+        && isValidQuestionBankMeta(incoming(), bankId)
+        && isAdmin()
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(bankId)
+        && isValidQuestionBankMeta(incoming(), bankId)
+        && isAdmin()
+        && incoming().bankId == existing().bankId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'subjectId', 'title', 'version', 'isPublished', 'itemCount', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(bankId);
+    }
+  }
+}

@@ -1,0 +1,306 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Learner or owner profile storing non-PII learning stats and assigned role.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "enum": ["student", "owner"]
+        },
+        "gradeLevel": {
+          "type": "number"
+        },
+        "totalXp": {
+          "type": "number"
+        },
+        "completedSessions": {
+          "type": "number"
+        },
+        "perfectSessions": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "role",
+        "gradeLevel",
+        "totalXp",
+        "completedSessions",
+        "perfectSessions",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Owner/admin privilege grant record for RBAC verification.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "admin"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "role", "grantedAt"]
+    },
+    "PracticeProgress": {
+      "title": "PracticeProgress",
+      "description": "Saved or completed practice session for an exam, topic, or lesson.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["exam", "topic", "lesson"]
+        },
+        "subjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "status": {
+          "type": "string",
+          "enum": ["in_progress", "completed"]
+        },
+        "currentIndex": {
+          "type": "number"
+        },
+        "answeredCount": {
+          "type": "number"
+        },
+        "totalQuestions": {
+          "type": "number"
+        },
+        "score": {
+          "type": "number"
+        },
+        "maxScore": {
+          "type": "number"
+        },
+        "accuracyPercent": {
+          "type": "number"
+        },
+        "elapsedSeconds": {
+          "type": "number"
+        },
+        "wrongQuestionIds": {
+          "type": "array"
+        },
+        "answersMap": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "sessionId",
+        "userId",
+        "mode",
+        "subjectId",
+        "targetId",
+        "targetTitle",
+        "status",
+        "currentIndex",
+        "answeredCount",
+        "totalQuestions",
+        "score",
+        "maxScore",
+        "accuracyPercent",
+        "elapsedSeconds",
+        "wrongQuestionIds",
+        "answersMap",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SubjectMastery": {
+      "title": "SubjectMastery",
+      "description": "Per-subject mastery summary for a learner across the 5 knowledge islands.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "completedIds": {
+          "type": "array"
+        },
+        "bestPercent": {
+          "type": "number"
+        },
+        "totalAttempts": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "subjectId",
+        "completedIds",
+        "bestPercent",
+        "totalAttempts",
+        "updatedAt"
+      ]
+    },
+    "QuestionBankMeta": {
+      "title": "QuestionBankMeta",
+      "description": "Owner-managed structured question bank metadata prepared for Phase 2 admin CMS.",
+      "type": "object",
+      "properties": {
+        "bankId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "version": {
+          "type": "number"
+        },
+        "isPublished": {
+          "type": "boolean"
+        },
+        "itemCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "bankId",
+        "ownerId",
+        "subjectId",
+        "title",
+        "version",
+        "isPublished",
+        "itemCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Learner or owner profile document (non-PII, strictly restricted to owner or admin)."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminGrant" },
+      "description": "Trusted RBAC admin/owner privilege grants."
+    },
+    "/users/{userId}/progress/{sessionId}": {
+      "schema": { "$ref": "#/entities/PracticeProgress" },
+      "description": "In-progress and completed practice sessions synced per learner."
+    },
+    "/users/{userId}/mastery/{subjectId}": {
+      "schema": { "$ref": "#/entities/SubjectMastery" },
+      "description": "Per-subject mastery stats for the 5 knowledge islands."
+    },
+    "/questionBanks/{bankId}": {
+      "schema": { "$ref": "#/entities/QuestionBankMeta" },
+      "description": "Owner-managed structured question bank metadata for Phase 2 CMS."
+    }
+  }
+}
